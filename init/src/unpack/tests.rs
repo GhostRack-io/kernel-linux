@@ -4,7 +4,7 @@
 
 use super::apply::Tree;
 use super::keep::Keep;
-use super::unpack_layer;
+use super::{Failure, clearing_line, escaped_path, unpack_layer};
 use crate::config::{Compression, Layer};
 use crate::sys::alloc::peak_during;
 use sha2::{Digest, Sha256};
@@ -910,6 +910,93 @@ fn a_redeploy_clears_all_but_the_kept_paths() {
     assert_eq!(read(&root.join("opt/db/file")), "o");
     assert_eq!(names(&root.join("lost+found")), ["found"]);
     assert_eq!(read(&scratch.dir.join("outside")), "host");
+}
+
+#[test]
+fn a_path_on_the_console_is_escaped_and_bounded() {
+    assert_eq!(escaped_path(b"var/empty"), "var/empty");
+    assert_eq!(escaped_path(b"a b"), "a\\x20b");
+    assert_eq!(escaped_path(b"a\nb"), "a\\x0ab");
+    assert_eq!(escaped_path(b"\xff\xfe/x"), "\\xff\\xfe/x");
+    assert_eq!(escaped_path(b"a\\b"), "a\\x5cb");
+    assert_eq!(escaped_path(&[b'~'; 256]), "~".repeat(256));
+    let long = [b'a'; 300];
+    assert_eq!(escaped_path(&long), format!("{}…", "a".repeat(256)));
+}
+
+#[test]
+fn a_failure_at_a_path_has_its_causes_message() {
+    let removal = Failure::Apply(
+        "removing a directory",
+        std::io::Error::from_raw_os_error(libc::EPERM),
+    );
+    let expected = removal.message(Compression::None);
+    let at = Failure::At(b"/var/empty".to_vec(), Box::new(removal));
+    assert_eq!(at.message(Compression::None), expected);
+    assert_eq!(
+        clearing_line(&at),
+        format!("clearing the root: {expected} at /var/empty")
+    );
+    let full = Failure::At(
+        b"x".to_vec(),
+        Box::new(Failure::Apply(
+            "removing a file",
+            std::io::Error::from_raw_os_error(libc::ENOSPC),
+        )),
+    );
+    assert_eq!(full.message(Compression::Gzip), "the root disk is full");
+    let kept = Failure::At(b"x".to_vec(), Box::new(Failure::Kept));
+    assert_eq!(
+        kept.message(Compression::None),
+        Failure::Kept.message(Compression::None)
+    );
+    let link = Failure::KeptLink {
+        index: 2,
+        through: true,
+    };
+    assert_eq!(
+        Failure::At(Vec::new(), Box::new(link)).message(Compression::None),
+        "kept path 2 passes through a symbolic link"
+    );
+}
+
+#[test]
+fn a_clear_that_fails_names_the_path() {
+    // `/proc/self` belongs to the effective user.
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        eprintln!("skipped: as root, a directory's mode does not stop the clear");
+        return;
+    }
+    let scratch = Scratch::new();
+    let root = scratch.root();
+    write_files(&root, &[("keep/file", "k"), ("ro/inner/file", "f")]);
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+    let (keep, _) = resolve_keep(&scratch, &["keep"]);
+    let failure = keep
+        .clear(fs::File::open(&root).unwrap().as_fd())
+        .unwrap_err();
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+    // The file goes (its directory is writable); its directory, in the
+    // read-only `ro`, does not.
+    let Failure::At(path, cause) = &failure else {
+        panic!("not at a path: {failure:?}");
+    };
+    assert_eq!(path.as_slice(), b"ro/inner");
+    assert!(
+        matches!(&**cause, Failure::Apply("removing a directory", error)
+            if error.raw_os_error() == Some(libc::EACCES)),
+        "{cause:?}"
+    );
+    assert!(
+        clearing_line(&failure).ends_with(" at /ro/inner"),
+        "{}",
+        clearing_line(&failure)
+    );
+    assert_eq!(
+        failure.message(Compression::None),
+        "removing a directory failed: Permission denied (os error 13)"
+    );
+    assert_eq!(read(&root.join("keep/file")), "k");
 }
 
 /// The message of the refusal of a redeploy keeping `paths`.

@@ -12,7 +12,7 @@
 //! whatever route its path takes ([`super::keep`]).
 
 use super::Failure;
-use super::keep::{Keep, Place};
+use super::keep::{Keep, Place, fd_path};
 use super::tar::{Data, Entry, Kind};
 use crate::sys::fs::{self, Stat};
 use sha2::{Digest, Sha256};
@@ -144,16 +144,79 @@ fn remove(dir: BorrowedFd<'_>, name: &CStr) -> Result<(), Failure> {
 }
 
 /// As [`remove`], with `dir` itself `depth` directories deep in a tree
-/// being removed or emptied.
+/// being removed or emptied. A failure is [`Failure::At`] the path that
+/// failed.
 pub fn remove_below(dir: BorrowedFd<'_>, name: &CStr, depth: usize) -> Result<(), Failure> {
-    match stat(dir, name)? {
+    match stat(dir, name).map_err(|failure| at(dir, name.to_bytes(), failure))? {
         None => Ok(()),
-        Some(found) if found.is_dir() => {
-            remove_contents(dir, name, depth)?;
-            fs::unlink_at(dir, name, true).map_err(step("removing a directory"))
-        }
-        Some(_) => fs::unlink_at(dir, name, false).map_err(step("removing a file")),
+        Some(found) => remove_found(dir, name, found, depth),
     }
+}
+
+/// Removes `name` in `dir`, found as `found`, with everything in it.
+fn remove_found(
+    dir: BorrowedFd<'_>,
+    name: &CStr,
+    found: Stat,
+    depth: usize,
+) -> Result<(), Failure> {
+    if found.is_dir() {
+        remove_contents(dir, name, depth)?;
+    }
+    unlink(dir, name, found.is_dir()).map_err(|failure| at(dir, name.to_bytes(), failure))
+}
+
+/// Removes `name` from `dir` (an empty directory with `directory`). Only
+/// when the kernel refuses it with `EPERM`, the immutable and append-only
+/// flags of `dir` and then of `name` are cleared, which forbid it, and
+/// the removal is tried once more; no flag is read otherwise.
+fn unlink(dir: BorrowedFd<'_>, name: &CStr, directory: bool) -> Result<(), Failure> {
+    let what = if directory {
+        "removing a directory"
+    } else {
+        "removing a file"
+    };
+    match fs::unlink_at(dir, name, directory) {
+        Err(error) if is(&error, libc::EPERM) => {
+            fs::clear_removal_flags(dir).map_err(step("clearing an attribute"))?;
+            clear_entry_flags(dir, name)?;
+            fs::unlink_at(dir, name, directory).map_err(step(what))
+        }
+        other => other.map_err(step(what)),
+    }
+}
+
+/// Clears the immutable and append-only flags of `name` in `dir` when it
+/// is a directory or a regular file; nothing else is ever opened (a
+/// symbolic link, device, FIFO or socket).
+fn clear_entry_flags(dir: BorrowedFd<'_>, name: &CStr) -> Result<(), Failure> {
+    let flags = match stat(dir, name)? {
+        Some(found) if found.is_dir() => libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        Some(found) if found.is_file() => {
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY
+        }
+        _ => return Ok(()),
+    };
+    let opened = fs::open_at(dir, name, flags, 0).map_err(step("clearing an attribute"))?;
+    fs::clear_removal_flags(opened.as_fd()).map_err(step("clearing an attribute"))
+}
+
+/// `failure` at `name` in `dir` (`dir` itself when `name` is empty), as
+/// [`Failure::At`] the path the kernel gives `dir` and `name`; a failure
+/// already at a path (deeper in a tree) stays as it is. Built only when
+/// something failed.
+pub fn at(dir: BorrowedFd<'_>, name: &[u8], failure: Failure) -> Failure {
+    if matches!(failure, Failure::At(..)) {
+        return failure;
+    }
+    let mut path = fd_path(dir).unwrap_or_default();
+    if !name.is_empty() {
+        if path.last() != Some(&b'/') {
+            path.push(b'/');
+        }
+        path.extend_from_slice(name);
+    }
+    Failure::At(path, Box::new(failure))
 }
 
 /// Empties the directory `name` in `dir`. Each name is removed as it is
@@ -161,24 +224,24 @@ pub fn remove_below(dir: BorrowedFd<'_>, name: &CStr, depth: usize) -> Result<()
 /// open whether a stream still returns every name once others are
 /// removed, passes from the start repeat until one finds nothing.
 fn remove_contents(dir: BorrowedFd<'_>, name: &CStr, depth: usize) -> Result<(), Failure> {
+    let here = |failure| at(dir, name.to_bytes(), failure);
     if depth > MAX_DEPTH {
-        return Err(Failure::Archive("a directory tree is too deep"));
+        return Err(here(Failure::Archive("a directory tree is too deep")));
     }
-    let mut inner = fs::Dir::open_at(dir, name).map_err(step("opening a directory"))?;
+    let mut inner = fs::Dir::open_at(dir, name)
+        .map_err(step("opening a directory"))
+        .map_err(here)?;
     loop {
         let mut removed = false;
-        while let Some(child) = inner.next_name().map_err(step("reading a directory"))? {
-            match stat(inner.fd(), &child)? {
-                None => continue,
-                Some(found) if found.is_dir() => {
-                    remove_contents(inner.fd(), &child, depth + 1)?;
-                    fs::unlink_at(inner.fd(), &child, true)
-                        .map_err(step("removing a directory"))?;
-                }
-                Some(_) => {
-                    fs::unlink_at(inner.fd(), &child, false).map_err(step("removing a file"))?;
-                }
-            }
+        while let Some(child) = inner
+            .next_name()
+            .map_err(step("reading a directory"))
+            .map_err(here)?
+        {
+            let found = stat(inner.fd(), &child)
+                .map_err(|failure| at(inner.fd(), child.to_bytes(), failure))?;
+            let Some(found) = found else { continue };
+            remove_found(inner.fd(), &child, found, depth + 1)?;
             removed = true;
         }
         if !removed {

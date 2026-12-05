@@ -60,7 +60,7 @@ pub fn place(kept: &[Vec<u8>], path: &[u8]) -> Place {
 }
 
 /// The name the kernel gives an open descriptor (`/proc/self/fd/N`).
-fn fd_path(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
+pub fn fd_path(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
     std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
         .map(|path| path.into_os_string().into_vec())
 }
@@ -188,20 +188,46 @@ impl Keep {
 
     /// Removes everything on the root but the kept paths (whole trees),
     /// the directories they are in (whose other names go) and the root's
-    /// `lost+found`.
+    /// `lost+found`. The root and the directories the kept paths are in
+    /// lose their immutable and append-only flags, so the new image's
+    /// layers can make names in them; a kept tree keeps its own. A
+    /// [`Failure::At`] names the real path from the root that failed.
     pub fn clear(&self, root: BorrowedFd<'_>) -> Result<(), Failure> {
         let mut names =
             Dir::open_at(root, c".").map_err(|error| Failure::Apply("opening the root", error))?;
         self.clear_dir(&mut names, b"", 0)
+            .map_err(|failure| match failure {
+                Failure::At(path, cause) => Failure::At(self.below_root(path), cause),
+                other => other,
+            })
     }
 
-    /// Empties `dir` (at the real path `path`) of what is not kept, a name
-    /// at a time as [`super::apply`] empties a directory; passes repeat
-    /// until one removes nothing.
+    /// The real path from the root (without a leading `/`) of `path`, a
+    /// name the kernel gives; as it is when it is outside the root.
+    fn below_root(&self, path: Vec<u8>) -> Vec<u8> {
+        let rest = if self.root == b"/" {
+            path.strip_prefix(b"/")
+        } else {
+            path.strip_prefix(self.root.as_slice())
+                .and_then(|rest| rest.strip_prefix(b"/"))
+        };
+        match rest {
+            Some(rest) => rest.to_vec(),
+            None => path,
+        }
+    }
+
+    /// Empties `dir` (at the real path `path`, the root or a directory a
+    /// kept path is in) of what is not kept, a name at a time as
+    /// [`super::apply`] empties a directory, after clearing its own
+    /// immutable and append-only flags; passes repeat until one removes
+    /// nothing.
     fn clear_dir(&self, dir: &mut Dir, path: &[u8], depth: usize) -> Result<(), Failure> {
         if depth > MAX_DEPTH {
             return Err(Failure::Archive("a directory tree is too deep"));
         }
+        fs::clear_removal_flags(dir.fd())
+            .map_err(|error| Failure::Apply("clearing an attribute", error))?;
         loop {
             let mut removed = false;
             while let Some(child) = dir

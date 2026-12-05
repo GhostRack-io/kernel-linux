@@ -20,7 +20,7 @@ use crate::sys::{self, mount};
 use apply::Tree;
 use keep::Keep;
 use sha2::{Digest, Sha256};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
@@ -61,6 +61,10 @@ pub enum Failure {
     /// (`through`) a symbolic link on its way leads elsewhere: the
     /// redeploy is refused.
     KeptLink { index: usize, through: bool },
+    /// The failure, at the path (the real path from the root, in a
+    /// redeploy's clear) of the entry whose removal failed: logged on the
+    /// console, never in a report, whose message is the cause's.
+    At(Vec<u8>, Box<Failure>),
 }
 
 /// Marks a stream error with where it arose.
@@ -95,6 +99,7 @@ impl Failure {
             Compression::Zstd => "zstd",
         };
         match self {
+            Failure::At(_, cause) => cause.message(compression),
             Failure::Stream(error) => match fault(error) {
                 Some(Fault::LayersDisk) => "reading the layers disk failed".into(),
                 Some(Fault::Decompress) => format!("the {format} stream is invalid"),
@@ -357,13 +362,44 @@ fn expansion_limit() -> u64 {
         .saturating_add(1 << 30)
 }
 
-/// A redeploy's failure as one kind, its cause logged (it names no path);
-/// the agent rolls the disk back.
+/// How many bytes of a path [`escaped_path`] shows.
+const MAX_SHOWN_PATH: usize = 256;
+
+/// `path` for the console: printable ASCII but `\` as it is, every other
+/// byte as `\xNN`, the first [`MAX_SHOWN_PATH`] bytes and `…` after them
+/// when there are more.
+fn escaped_path(path: &[u8]) -> String {
+    let mut shown = String::new();
+    for &byte in path.iter().take(MAX_SHOWN_PATH) {
+        if (0x21..=0x7e).contains(&byte) && byte != b'\\' {
+            shown.push(char::from(byte));
+        } else {
+            let _ = write!(shown, "\\x{byte:02x}");
+        }
+    }
+    if path.len() > MAX_SHOWN_PATH {
+        shown.push('…');
+    }
+    shown
+}
+
+/// The console line of a redeploy's failure to clear the root: its cause
+/// and, when known, the path that failed (escaped).
+fn clearing_line(failure: &Failure) -> String {
+    let message = failure.message(Compression::None);
+    match failure {
+        Failure::At(path, _) => format!(
+            "clearing the root: {message} at /{}",
+            escaped_path(path.strip_prefix(b"/").unwrap_or(path))
+        ),
+        _ => format!("clearing the root: {message}"),
+    }
+}
+
+/// A redeploy's failure as one kind, its cause and the path that failed
+/// logged (the report names no path); the agent rolls the disk back.
 fn clearing_failed(failure: &Failure) -> String {
-    log(&format!(
-        "clearing the root: {}",
-        failure.message(Compression::None)
-    ));
+    log(&clearing_line(failure));
     String::from("clearing the root failed")
 }
 

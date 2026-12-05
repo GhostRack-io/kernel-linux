@@ -266,6 +266,76 @@ pub fn unlink_at(dir: BorrowedFd<'_>, name: &CStr, directory: bool) -> io::Resul
     check(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }).map(drop)
 }
 
+// From `<linux/fs.h>` (x86_64 encodings): the inode flags `chattr`
+// sets. The request's 32 bits, in the type the target's libc gives
+// `ioctl` (musl's `int`, glibc's `unsigned long`); the argument is an
+// `int`, as ext4 and `chattr` use it, whatever the `long` the encoding
+// names.
+/// `FS_IOC_GETFLAGS`: `_IOR('f', 1, long)`.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless,
+    reason = "the request's bits, as the target's libc types them"
+)]
+const FS_IOC_GETFLAGS: libc::Ioctl = 0x8008_6601_u32 as libc::Ioctl;
+/// `FS_IOC_SETFLAGS`: `_IOW('f', 2, long)`.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless,
+    reason = "the request's bits, as the target's libc types them"
+)]
+const FS_IOC_SETFLAGS: libc::Ioctl = 0x4008_6602_u32 as libc::Ioctl;
+
+/// `FS_IMMUTABLE_FL`: the inode cannot be changed, removed or linked to,
+/// nor (a directory) have names added or removed.
+pub const FS_IMMUTABLE_FL: libc::c_int = 0x10;
+
+/// `FS_APPEND_FL`: the inode can only be appended to, and (a directory)
+/// have names added, not removed; it cannot be removed itself.
+pub const FS_APPEND_FL: libc::c_int = 0x20;
+
+/// The inode flags (`FS_IOC_GETFLAGS`) of the file or directory open as
+/// `fd`.
+pub fn get_flags(fd: BorrowedFd<'_>) -> io::Result<libc::c_int> {
+    let mut flags: libc::c_int = 0;
+    // SAFETY: `fd` is open and FS_IOC_GETFLAGS writes one int to the
+    // live, writable `flags`.
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), FS_IOC_GETFLAGS, &raw mut flags) })?;
+    Ok(flags)
+}
+
+/// Sets the inode flags (`FS_IOC_SETFLAGS`) of the file or directory
+/// open as `fd` to `flags`.
+pub fn set_flags(fd: BorrowedFd<'_>, flags: libc::c_int) -> io::Result<()> {
+    // SAFETY: `fd` is open and FS_IOC_SETFLAGS reads one int from the
+    // live `flags`.
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), FS_IOC_SETFLAGS, &raw const flags) }).map(drop)
+}
+
+/// Clears the immutable and append-only flags of the file or directory
+/// open as `fd`, which forbid removing it or the names in it; every
+/// other flag stays as it was, and nothing is written when neither is
+/// set. A file system without such flags has nothing to clear.
+pub fn clear_removal_flags(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let flags = match get_flags(fd) {
+        Ok(flags) => flags,
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::EINVAL)
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let removal = FS_IMMUTABLE_FL | FS_APPEND_FL;
+    if flags & removal == 0 {
+        return Ok(());
+    }
+    set_flags(fd, flags & !removal)
+}
+
 /// `fchownat(dir, name, uid, gid, AT_SYMLINK_NOFOLLOW)`; an empty name is
 /// `dir` itself.
 pub fn chown_at(dir: BorrowedFd<'_>, name: &CStr, uid: u32, gid: u32) -> io::Result<()> {

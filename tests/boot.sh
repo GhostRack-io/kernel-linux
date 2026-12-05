@@ -376,7 +376,7 @@ cmp -s "${case_dir}/big.out" "${work}/big/big" || fail "the unpacked 512 MiB fil
 rm -rf "${work}/big" "${case_dir}"
 show_logs "${before}"
 
-# U6–U11. Version 4's redeploy. Image A is the feature image with the
+# U6–U12. Version 4's redeploy. Image A is the feature image with the
 # fixture and a layer of its own (with /vol, a symbolic link to /data);
 # image B is the feature image with another, whose /data is opaque and
 # has a /data/db/file of its own.
@@ -462,7 +462,67 @@ debugfs -R 'stat /etc/a-only' "${case_dir}/disk.img" 2>&1 | grep -q 'File not fo
 rm -f "${case_dir}/disk.img"
 show_logs "${before}"
 
-# U9. keep in a version-3 config: an unknown field, the disk unchanged.
+# U9. A redeploy clears what an immutable or append-only flag guards (as
+# a NixOS root's /var/empty): image A2 is the feature image with the
+# fixture and a layer with such paths, the flags set on its disk; the
+# redeploy to image B2 keeps /srv/data, whose immutable file keeps its
+# flag, and B2's layer makes a file in /srv, which loses its own.
+# inode_flags DISK PATH: the inode flags of PATH on the disk (0 when it is
+# not there).
+inode_flags() {
+    local flags
+    flags=$(debugfs -R "stat $2" "$1" 2> /dev/null | sed -n 's/.*Flags: \(0x[0-9a-f]*\).*/\1/p' | head -n 1)
+    echo $((${flags:-0}))
+}
+# set_inode_flag DISK PATH FLAG: ORs FLAG into PATH's inode flags.
+set_inode_flag() {
+    local flags
+    flags=$(($(inode_flags "$1" "$2") | $3))
+    debugfs -w -R "set_inode_field $2 flags $(printf '0x%x' "${flags}")" "$1" > /dev/null 2>&1
+    (($(inode_flags "$1" "$2") & $3)) || fail "flag $3 is not set on $2"
+}
+before=${failures}
+tar_layer "${work}/a2.tar" \
+    "dir:var:0755" "dir:var/empty:0555" "file:etc/immutable-file:0644:i" \
+    "dir:appendonly:0755" "file:appendonly/f:0644:a" \
+    "dir:srv:0755" "dir:srv/data:0755" "file:srv/data/f:0644:kept" "file:srv/other:0644:o"
+tar_layer "${work}/b2.tar" "dir:srv:0755" "file:srv/b-file:0644:b"
+layers_disk "${work}/a2-layers.img" "${work}/a2.json" "${image_layers[@]}" "${fixture}" \
+    "${work}/a2.tar:application/vnd.oci.image.layer.v1.tar"
+layers_disk "${work}/b2-layers.img" "${work}/b2.json" "${image_layers[@]}" \
+    "${work}/b2.tar:application/vnd.oci.image.layer.v1.tar"
+unpack_boot image-a2 "${work}/a2.json" "${work}/a2-layers.img"
+expect_report '"reason":"unpacked"'
+for path in /var/empty /etc/immutable-file /srv /srv/data/f; do
+    set_inode_flag "${case_dir}/disk.img" "${path}" 0x10
+done
+set_inode_flag "${case_dir}/disk.img" /appendonly 0x20
+mv "${case_dir}/disk.img" "${work}/a2.img"
+rm -f "${work}/a2-layers.img"
+show_logs "${before}"
+before=${failures}
+unpack_config "${work}/b2.json" "${work}/b2-keep.json" 4 '["/srv/data"]'
+unpack_cmdline=${v4_cmdline}
+unpack_boot redeploy-immutable "${work}/b2-keep.json" "${work}/b2-layers.img" "" "" "${work}/a2.img"
+unpack_cmdline=${v2_cmdline}
+expect_report '{"v":4,"event":"exited","code":0,"signal":null,"reason":"unpacked"}'
+grep -a -q 'ghostrack-init: cleared the root disk but for the kept paths' "${case_dir}/serial.log" \
+    || fail "no line saying the root was cleared"
+for gone in /etc/immutable-file /appendonly /srv/other; do
+    debugfs -R "stat ${gone}" "${case_dir}/disk.img" 2>&1 | grep -q 'File not found' \
+        || fail "A2's ${gone} survived the redeploy"
+done
+# B2's image (Alpine) has a /var/empty of its own, without the flag.
+(($(inode_flags "${case_dir}/disk.img" /var/empty) & 0x10)) && fail "/var/empty is still immutable"
+[[ $(debugfs -R 'cat /srv/data/f' "${case_dir}/disk.img" 2> /dev/null) == kept ]] \
+    || fail "/srv/data/f is not A2's"
+(($(inode_flags "${case_dir}/disk.img" /srv/data/f) & 0x10)) || fail "/srv/data/f lost its immutable flag"
+[[ $(debugfs -R 'cat /srv/b-file' "${case_dir}/disk.img" 2> /dev/null) == b ]] || fail "no /srv/b-file"
+(($(inode_flags "${case_dir}/disk.img" /srv) & 0x10)) && fail "/srv is still immutable"
+rm -f "${case_dir}/disk.img" "${work}/a2.img" "${work}/b2-layers.img"
+show_logs "${before}"
+
+# U10. keep in a version-3 config: an unknown field, the disk unchanged.
 before=${failures}
 unpack_config "${work}/b.json" "${work}/b-keep-v3.json" 3 '["/data"]'
 unpack_cmdline=${v3_cmdline}
@@ -473,7 +533,7 @@ cmp -s "${case_dir}/disk.img" "${work}/a.img" || fail "the disk changed"
 rm -f "${case_dir}/disk.img"
 show_logs "${before}"
 
-# U10. A redeploy keeping a path that a symbolic link leads elsewhere
+# U11. A redeploy keeping a path that a symbolic link leads elsewhere
 # (/vol/db, which is A's /data/db) is refused by the path's index, while
 # the disk is read-only: the disk is unchanged.
 before=${failures}
@@ -486,7 +546,7 @@ cmp -s "${case_dir}/disk.img" "${work}/a.img" || fail "the disk changed"
 rm -f "${case_dir}/disk.img"
 show_logs "${before}"
 
-# U11. A version-4 unpack without keep still refuses a disk that is not
+# U12. A version-4 unpack without keep still refuses a disk that is not
 # empty, unchanged.
 before=${failures}
 unpack_config "${work}/b.json" "${work}/b-v4.json" 4

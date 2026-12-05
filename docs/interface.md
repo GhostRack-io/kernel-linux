@@ -645,8 +645,13 @@ Before the first layer the init:
    the renter's data outside the kept paths does not survive a redeploy.
    A kept tree is kept as it is, its symbolic links too, but what they
    point to outside the kept paths is removed with the rest.
+   An immutable or append-only flag on what is removed, or on a
+   directory it is in, is cleared to remove it, and the root and the
+   directories the kept paths are in lose those two flags; a kept tree
+   keeps its own.
    A failure here, or in step 1 but for its refusals, is `clearing the
-   root failed`, its cause logged on the serial console.
+   root failed`, its cause logged on the serial console with the path
+   that failed.
 
 Then the layers are applied by the rules below, but nothing at or inside
 a kept path is created, replaced, changed or removed: an entry there of

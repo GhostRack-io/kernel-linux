@@ -18,7 +18,7 @@
 //! unseen.
 
 use super::Failure;
-use super::apply::{MAX_DEPTH, c_name, join, remove_below, split, stat};
+use super::apply::{MAX_DEPTH, at, c_name, join, remove_below, split, stat};
 use crate::sys::fs::{self, Dir};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -226,13 +226,18 @@ impl Keep {
         if depth > MAX_DEPTH {
             return Err(Failure::Archive("a directory tree is too deep"));
         }
-        fs::clear_removal_flags(dir.fd())
-            .map_err(|error| Failure::Apply("clearing an attribute", error))?;
+        fs::clear_removal_flags(dir.fd()).map_err(|error| {
+            at(
+                dir.fd(),
+                b"",
+                Failure::Apply("clearing an attribute", error),
+            )
+        })?;
         loop {
             let mut removed = false;
             while let Some(child) = dir
                 .next_name()
-                .map_err(|error| Failure::Apply("reading a directory", error))?
+                .map_err(|error| at(dir.fd(), b"", Failure::Apply("reading a directory", error)))?
             {
                 if path.is_empty() && child.as_bytes() == b"lost+found" {
                     continue;
@@ -244,8 +249,13 @@ impl Keep {
                         // Always a directory: the kept path was found
                         // through it.
                         if stat(dir.fd(), &child)?.is_some_and(|found| found.is_dir()) {
-                            let mut inner = Dir::open_at(dir.fd(), &child)
-                                .map_err(|error| Failure::Apply("opening a directory", error))?;
+                            let mut inner = Dir::open_at(dir.fd(), &child).map_err(|error| {
+                                at(
+                                    dir.fd(),
+                                    child.as_bytes(),
+                                    Failure::Apply("opening a directory", error),
+                                )
+                            })?;
                             self.clear_dir(&mut inner, &child_path, depth + 1)?;
                         }
                     }

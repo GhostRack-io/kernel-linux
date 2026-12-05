@@ -488,7 +488,7 @@ set_inode_flag() {
 }
 before=${failures}
 tar_layer "${work}/a2.tar" \
-    "dir:var:0755" "dir:var/empty:0555" "file:etc/immutable-file:0644:i" \
+    "dir:var:0755" "dir:var/empty:0511" "file:etc/immutable-file:0644:i" \
     "dir:appendonly:0755" "file:appendonly/f:0644:a" \
     "dir:srv:0755" "dir:srv/data:0755" "file:srv/data/f:0644:kept" "file:srv/other:0644:o" \
     "hard:kept-link:srv/data/f"
@@ -520,8 +520,10 @@ for gone in /etc/immutable-file /appendonly /srv/other /kept-link; do
     debugfs -R "stat ${gone}" "${case_dir}/disk.img" 2>&1 | grep -q 'File not found' \
         || fail "A2's ${gone} survived the redeploy"
 done
-# B2's image (Alpine) has a /var/empty of its own, without the flag.
+# B2's image (Alpine) has a /var/empty of its own (0555), without the flag.
 (($(inode_flags "${case_dir}/disk.img" /var/empty) & 0x10)) && fail "/var/empty is still immutable"
+debugfs -R 'stat /var/empty' "${case_dir}/disk.img" 2> /dev/null | grep -q 'Mode:  0555' \
+    || fail "/var/empty is not B2's"
 [[ $(debugfs -R 'cat /srv/data/f' "${case_dir}/disk.img" 2> /dev/null) == kept ]] \
     || fail "/srv/data/f is not A2's"
 (($(inode_flags "${case_dir}/disk.img" /srv/data/f) & 0x10)) || fail "/srv/data/f lost its immutable flag"

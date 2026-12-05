@@ -55,6 +55,9 @@ pub struct Stat {
     pub ino: u64,
     pub uid: u32,
     pub gid: u32,
+    /// `st_nlink`: how many names the inode has (0 once the last is
+    /// removed, while a descriptor still holds it).
+    pub nlink: u64,
     /// `st_size`: a regular file's length in bytes.
     pub size: u64,
     /// The modification time: seconds and nanoseconds.
@@ -162,6 +165,7 @@ pub fn stat_at(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<Stat> {
         ino: stat.st_ino,
         uid: stat.st_uid,
         gid: stat.st_gid,
+        nlink: stat.st_nlink,
         size: u64::try_from(stat.st_size).unwrap_or(0),
         mtime: (
             stat.st_mtime,
@@ -315,8 +319,9 @@ pub fn set_flags(fd: BorrowedFd<'_>, flags: libc::c_int) -> io::Result<()> {
 /// Clears the immutable and append-only flags of the file or directory
 /// open as `fd`, which forbid removing it or the names in it; every
 /// other flag stays as it was, and nothing is written when neither is
-/// set. A file system without such flags has nothing to clear.
-pub fn clear_removal_flags(fd: BorrowedFd<'_>) -> io::Result<()> {
+/// set. A file system without such flags has nothing to clear. The
+/// flags as they were, when it cleared any.
+pub fn clear_removal_flags(fd: BorrowedFd<'_>) -> io::Result<Option<libc::c_int>> {
     let flags = match get_flags(fd) {
         Ok(flags) => flags,
         Err(error)
@@ -325,15 +330,16 @@ pub fn clear_removal_flags(fd: BorrowedFd<'_>) -> io::Result<()> {
                 Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::EINVAL)
             ) =>
         {
-            return Ok(());
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
     let removal = FS_IMMUTABLE_FL | FS_APPEND_FL;
     if flags & removal == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    set_flags(fd, flags & !removal)
+    set_flags(fd, flags & !removal)?;
+    Ok(Some(flags))
 }
 
 /// `fchownat(dir, name, uid, gid, AT_SYMLINK_NOFOLLOW)`; an empty name is

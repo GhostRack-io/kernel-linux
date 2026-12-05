@@ -999,6 +999,24 @@ fn a_clear_that_fails_names_the_path() {
     assert_eq!(read(&root.join("keep/file")), "k");
 }
 
+#[test]
+fn an_open_inode_counts_the_names_it_has_left() {
+    // What sets a cleared file's flags back: an inode another name
+    // still holds (a hard link) counts it; one whose last name is gone,
+    // 0.
+    let scratch = Scratch::new();
+    let root = scratch.root();
+    write_files(&root, &[("f", "x")]);
+    fs::hard_link(root.join("f"), root.join("link")).unwrap();
+    let file = fs::File::open(root.join("f")).unwrap();
+    let nlink = || crate::sys::fs::stat_at(file.as_fd(), c"").unwrap().nlink;
+    assert_eq!(nlink(), 2);
+    fs::remove_file(root.join("link")).unwrap();
+    assert_eq!(nlink(), 1);
+    fs::remove_file(root.join("f")).unwrap();
+    assert_eq!(nlink(), 0);
+}
+
 /// The message of the refusal of a redeploy keeping `paths`.
 fn refused(scratch: &Scratch, paths: &[&str]) -> String {
     let root = fs::File::open(scratch.root()).unwrap();

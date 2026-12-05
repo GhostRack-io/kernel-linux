@@ -169,7 +169,10 @@ fn remove_found(
 /// Removes `name` from `dir` (an empty directory with `directory`). Only
 /// when the kernel refuses it with `EPERM`, the immutable and append-only
 /// flags of `dir` and then of `name` are cleared, which forbid it, and
-/// the removal is tried once more; no flag is read otherwise.
+/// the removal is tried once more; no flag is read otherwise. The flags
+/// are the inode's, not the name's: when the inode still has a name after
+/// that try (another hard link, which may be in a kept tree, or `name`
+/// itself when the try failed), its flags are set back as they were.
 fn unlink(dir: BorrowedFd<'_>, name: &CStr, directory: bool) -> Result<(), Failure> {
     let what = if directory {
         "removing a directory"
@@ -179,8 +182,17 @@ fn unlink(dir: BorrowedFd<'_>, name: &CStr, directory: bool) -> Result<(), Failu
     match fs::unlink_at(dir, name, directory) {
         Err(error) if is(&error, libc::EPERM) => {
             fs::clear_removal_flags(dir).map_err(step("clearing an attribute"))?;
-            clear_entry_flags(dir, name)?;
-            fs::unlink_at(dir, name, directory).map_err(step(what))
+            let cleared = clear_entry_flags(dir, name)?;
+            let removed = fs::unlink_at(dir, name, directory).map_err(step(what));
+            let restored = match cleared {
+                Some((entry, flags)) => {
+                    restore_flags(entry.as_fd(), flags).map_err(step("restoring an attribute"))
+                }
+                None => Ok(()),
+            };
+            // A failed removal is the failure reported, as it would be
+            // without the flags.
+            removed.and(restored)
         }
         other => other.map_err(step(what)),
     }
@@ -188,17 +200,31 @@ fn unlink(dir: BorrowedFd<'_>, name: &CStr, directory: bool) -> Result<(), Failu
 
 /// Clears the immutable and append-only flags of `name` in `dir` when it
 /// is a directory or a regular file; nothing else is ever opened (a
-/// symbolic link, device, FIFO or socket).
-fn clear_entry_flags(dir: BorrowedFd<'_>, name: &CStr) -> Result<(), Failure> {
+/// symbolic link, device, FIFO or socket). When it cleared any: the
+/// entry, still open, and its flags as they were.
+fn clear_entry_flags(
+    dir: BorrowedFd<'_>,
+    name: &CStr,
+) -> Result<Option<(OwnedFd, libc::c_int)>, Failure> {
     let flags = match stat(dir, name)? {
         Some(found) if found.is_dir() => libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
         Some(found) if found.is_file() => {
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY
         }
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let opened = fs::open_at(dir, name, flags, 0).map_err(step("clearing an attribute"))?;
-    fs::clear_removal_flags(opened.as_fd()).map_err(step("clearing an attribute"))
+    let cleared = fs::clear_removal_flags(opened.as_fd()).map_err(step("clearing an attribute"))?;
+    Ok(cleared.map(|flags| (opened, flags)))
+}
+
+/// Sets `flags` back on the inode open as `entry` when it still has a
+/// name; an inode whose last name is gone is left as it is.
+fn restore_flags(entry: BorrowedFd<'_>, flags: libc::c_int) -> io::Result<()> {
+    if fs::stat_at(entry, c"")?.nlink == 0 {
+        return Ok(());
+    }
+    fs::set_flags(entry, flags)
 }
 
 /// `failure` at `name` in `dir` (`dir` itself when `name` is empty), as

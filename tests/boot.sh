@@ -97,8 +97,9 @@ mapfile -t image_layers <<< "${image_layers}"
 
 # tar_layer OUT SPEC...: a layer written as an image builder writes one,
 # owned by root, from SPECs: dir:PATH:MODE, file:PATH:MODE:TEXT,
-# link:PATH:TARGET, chr:PATH:MAJOR:MINOR, fifo:PATH (a whiteout is a
-# file named .wh.NAME); owner:UID:GID owns the entries after it so.
+# link:PATH:TARGET, hard:PATH:TARGET (a hard link), chr:PATH:MAJOR:MINOR,
+# fifo:PATH (a whiteout is a file named .wh.NAME); owner:UID:GID owns the
+# entries after it so.
 tar_layer() {
     python3 - "$@" << 'PYTHON'
 import io, sys, tarfile
@@ -120,6 +121,8 @@ with tarfile.open(sys.argv[1], "w", format=tarfile.PAX_FORMAT) as out:
             info.mode, info.size = int(rest[0], 8), len(data)
         elif kind == "link":
             info.type, info.linkname, info.mode = tarfile.SYMTYPE, rest[0], 0o777
+        elif kind == "hard":
+            info.type, info.linkname, info.mode = tarfile.LNKTYPE, rest[0], 0o644
         elif kind == "chr":
             info.type, info.devmajor, info.devminor, info.mode = tarfile.CHRTYPE, int(rest[0]), int(rest[1]), 0o666
         elif kind == "fifo":
@@ -466,7 +469,9 @@ show_logs "${before}"
 # a NixOS root's /var/empty): image A2 is the feature image with the
 # fixture and a layer with such paths, the flags set on its disk; the
 # redeploy to image B2 keeps /srv/data, whose immutable file keeps its
-# flag, and B2's layer makes a file in /srv, which loses its own.
+# flag, also when the clear removes another name of it (/kept-link, a
+# hard link: the flags are the inode's), and B2's layer makes a file in
+# /srv, which loses its own.
 # inode_flags DISK PATH: the inode flags of PATH on the disk (0 when it is
 # not there).
 inode_flags() {
@@ -485,7 +490,8 @@ before=${failures}
 tar_layer "${work}/a2.tar" \
     "dir:var:0755" "dir:var/empty:0555" "file:etc/immutable-file:0644:i" \
     "dir:appendonly:0755" "file:appendonly/f:0644:a" \
-    "dir:srv:0755" "dir:srv/data:0755" "file:srv/data/f:0644:kept" "file:srv/other:0644:o"
+    "dir:srv:0755" "dir:srv/data:0755" "file:srv/data/f:0644:kept" "file:srv/other:0644:o" \
+    "hard:kept-link:srv/data/f"
 tar_layer "${work}/b2.tar" "dir:srv:0755" "file:srv/b-file:0644:b"
 layers_disk "${work}/a2-layers.img" "${work}/a2.json" "${image_layers[@]}" "${fixture}" \
     "${work}/a2.tar:application/vnd.oci.image.layer.v1.tar"
@@ -497,6 +503,8 @@ for path in /var/empty /etc/immutable-file /srv /srv/data/f; do
     set_inode_flag "${case_dir}/disk.img" "${path}" 0x10
 done
 set_inode_flag "${case_dir}/disk.img" /appendonly 0x20
+debugfs -R 'stat /srv/data/f' "${case_dir}/disk.img" 2> /dev/null | grep -q 'Links: 2' \
+    || fail "/srv/data/f is not linked from /kept-link"
 mv "${case_dir}/disk.img" "${work}/a2.img"
 rm -f "${work}/a2-layers.img"
 show_logs "${before}"
@@ -508,7 +516,7 @@ unpack_cmdline=${v2_cmdline}
 expect_report '{"v":4,"event":"exited","code":0,"signal":null,"reason":"unpacked"}'
 grep -a -q 'ghostrack-init: cleared the root disk but for the kept paths' "${case_dir}/serial.log" \
     || fail "no line saying the root was cleared"
-for gone in /etc/immutable-file /appendonly /srv/other; do
+for gone in /etc/immutable-file /appendonly /srv/other /kept-link; do
     debugfs -R "stat ${gone}" "${case_dir}/disk.img" 2>&1 | grep -q 'File not found' \
         || fail "A2's ${gone} survived the redeploy"
 done
@@ -517,6 +525,8 @@ done
 [[ $(debugfs -R 'cat /srv/data/f' "${case_dir}/disk.img" 2> /dev/null) == kept ]] \
     || fail "/srv/data/f is not A2's"
 (($(inode_flags "${case_dir}/disk.img" /srv/data/f) & 0x10)) || fail "/srv/data/f lost its immutable flag"
+debugfs -R 'stat /srv/data/f' "${case_dir}/disk.img" 2> /dev/null | grep -q 'Links: 1' \
+    || fail "/srv/data/f does not have one name left"
 [[ $(debugfs -R 'cat /srv/b-file' "${case_dir}/disk.img" 2> /dev/null) == b ]] || fail "no /srv/b-file"
 (($(inode_flags "${case_dir}/disk.img" /srv) & 0x10)) && fail "/srv is still immutable"
 rm -f "${case_dir}/disk.img" "${work}/a2.img" "${work}/b2-layers.img"

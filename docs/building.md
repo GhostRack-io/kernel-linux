@@ -10,11 +10,15 @@ A release is four files and their checksums, in `out/<RELEASE>/`:
 | `build-info.json` | The release, the kernel tarball's URL and sha256, this repository's commit, whether the tree was dirty, the interface versions the init accepts (docs/interface.md), the builder's inputs (the sha256 of `build/Containerfile`, its pinned base image and Debian snapshot) and the Rust toolchain. |
 | `SHA256SUMS` | sha256 of the four files above. |
 
+The kernel follows the 6.18 longterm branch; a bump changes
+`kernel/VERSION`, `kernel/SHA256` and `kernel/config`
+(`scripts/build.sh --update-config`) in one commit.
+
 The release name, `RELEASE`, is the kernel version, `-gh` and our build
 number (`6.18.57-gh8`); a release's tag is `v<RELEASE>`.
 
 The kernel's release string (`uname -r`) is `kernel/VERSION` followed by
-`-ghostrack-container` (`CONFIG_LOCALVERSION`), `6.18.57-ghostrack-container`;
+`-ghostrack-container` (`CONFIG_LOCALVERSION`), `6.18.67-ghostrack-container`;
 before release 6.18.57-gh8 it ended in `-gigahost-container`, and the
 build user and host in `/proc/version` were `gigahost`.
 

@@ -5,7 +5,8 @@
  *
  * 1. IPV6_ADDRFORM is gone ("ipv6: Remove IPV6_ADDRFORM"): on a connected
  *    IPv4-mapped TCP socket, where it used to succeed, setsockopt fails
- *    with ENOPROTOOPT (net/ipv6/ipv6_sockglue.c, the switch's default).
+ *    with ENOPROTOOPT (net/ipv6/ipv6_sockglue.c: do_ipv6_setsockopt's initial retv,
+ *    then nf_setsockopt).
  * 2. connect() + connect(AF_UNSPEC) + listen(): listen() fails with
  *    EINVAL (net/ipv4/inet_hashtables.c, inet_hash()).
  * 3. listen() + shutdown() + connect(): connect() fails with EINVAL

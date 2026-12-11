@@ -81,6 +81,8 @@ r tc_matchall_drop sh -c 'ip link add d0 type dummy && tc qdisc replace dev d0 c
 # No MPTCP (item 253): no /proc/sys/net/mptcp, and an MPTCP socket is
 # refused with EPROTONOSUPPORT, which Go's listeners fall back on.
 r no_mptcp sh -c '! test -e /proc/sys/net/mptcp && /usr/local/bin/mptcp-test'
+# The fixes for CVE-2026-143204 and CVE-2026-143466 (Use-After-Rebirth).
+r no_uar /usr/local/bin/uar-test
 # The machine's own namespace has the fallback tunnel tunl0, a namespace
 # made later none (net.core.fb_tunnels_only_for_init_net).
 r tunl0_only_in_the_machine sh -c 'ip link show tunl0 > /dev/null && grep -q -x 1 /proc/sys/net/core/fb_tunnels_only_for_init_net && unshare -n sh -c "! ip link show tunl0 2> /dev/null && ip link show lo > /dev/null"'

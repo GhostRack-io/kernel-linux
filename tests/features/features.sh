@@ -78,6 +78,7 @@ r tc_flower_mirred sh -c 'ip link add d0 type dummy && ip link add ifb9 type ifb
 # The host guest bridge's ingress drop (item 235a): a match-all filter
 # with a drop action at a clsact ingress, as the agent installs it.
 r tc_matchall_drop sh -c 'ip link add d0 type dummy && tc qdisc replace dev d0 clsact && tc filter add dev d0 ingress pref 1 handle 1 protocol all matchall action drop && tc -json filter show dev d0 ingress | grep -q gact && ip link del d0'
+r tc_tbf_drr sh -c 'ip link add d0 type dummy && tc qdisc add dev d0 root handle 5: tbf rate 100mbit burst 64kb limit 1mb && tc qdisc add dev d0 parent 5:1 handle 4: drr && tc class add dev d0 parent 4: classid 4:10 drr quantum 1500 && tc qdisc add dev d0 parent 4:10 fq_codel && tc -s class show dev d0 | grep -q "class drr 4:10" && ip link del d0'
 # No MPTCP (item 253): no /proc/sys/net/mptcp, and an MPTCP socket is
 # refused with EPROTONOSUPPORT, which Go's listeners fall back on.
 r no_mptcp sh -c '! test -e /proc/sys/net/mptcp && /usr/local/bin/mptcp-test'

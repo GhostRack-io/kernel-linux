@@ -360,7 +360,7 @@ fn find_kvm_ptp(class: &Path) -> Option<String> {
     })
 }
 
-/// The KVM PTP clock, and whether `PTP_SYS_OFFSET_PRECISE` is refused.
+/// The KVM PTP clock, and whether `PTP_SYS_OFFSET_PRECISE` is still in use.
 struct Ptp {
     fd: OwnedFd,
     precise: bool,
@@ -376,8 +376,10 @@ impl Ptp {
                         error_ns: 0,
                     });
                 }
-                // A capability, not an error: a guest whose clocksource
-                // is not kvm-clock gets no cross-timestamp.
+                // Any error counts as a refusal for the rest of the boot:
+                // a guest whose clocksource is not kvm-clock gets no
+                // cross-timestamp, and the 5-sample path is accurate to
+                // microseconds.
                 Err(_) => self.precise = false,
             }
         }

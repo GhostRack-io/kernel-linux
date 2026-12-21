@@ -112,7 +112,9 @@ WireGuard, nftables and iptables-nft, IPv6, …) on a root disk made by the
 unpack mode from the feature image's OCI layers (and the unpack mode
 itself: file capabilities and setuid bits kept, whiteouts and opaque
 directories, a wrong digest, a non-empty disk, a 512 MiB layer in a
-192 MiB guest), exit codes and signals,
+192 MiB guest), the clock kept from the KVM PTP clock where the runner
+offers one, and without kvmclock from an SNTP answer at `gh.gw4` once
+`169.254.169.42` is the guest's own, exit codes and signals,
 the user, working directory and environment, the hosts, resolv.conf and
 host name (and that the disk's own files are untouched), refused configs
 and command lines, the config under the fw_cfg entry's new name, its
@@ -137,7 +139,7 @@ the reports say. The cases print the boot time and the guest's
 `MemAvailable` at 256 MiB. It needs `podman`, QEMU, `/dev/kvm`,
 `mkfs.ext4`, `debugfs`, `python3`, `gzip` and `zstd`. Each case must end
 with QEMU exiting by itself within 30 s (an unpack within 120 s, an init
-system's boot within 60 s): the init's power-off, or for a panic the
+system's boot within 60 s, the NTP case within 75 s): the init's power-off, or for a panic the
 reset, which `-no-reboot` turns into the end of QEMU.
 
 ## Where the kernel source comes from

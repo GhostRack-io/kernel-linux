@@ -44,7 +44,7 @@ trap cleanup EXIT
 # The feature image, tagged by its inputs, exported as an OCI layout: its
 # layer blobs and their media types, as an agent downloads them.
 features=${repo}/tests/features
-tag=$(cat "${features}/Containerfile" "${features}/features.sh" "${features}/seccomp-test.c" "${features}/mptcp-test.c" "${features}/uar-test.c" | sha256sum | cut -c1-64)
+tag=$(cat "${features}/Containerfile" "${features}/features.sh" "${features}/seccomp-test.c" "${features}/mptcp-test.c" "${features}/uar-test.c" "${features}/ntp-responder.c" | sha256sum | cut -c1-64)
 image=localhost/kernel-linux-features:${tag}
 if ! podman image exists "${image}"; then
     echo "boot.sh: building ${image}"
@@ -177,6 +177,8 @@ extra_fw_cfg=()
 
 # More QEMU arguments for the next boots (state disks, a second NIC).
 qemu_extra=()
+# The guest's CPU model (the NTP case takes kvmclock away).
+qemu_cpu=host
 
 fail() {
     echo "  FAIL: $*"
@@ -201,7 +203,7 @@ qemu() {
         layers_args=(-drive "${drive}" -device "virtio-blk-pci,drive=layers")
     fi
     timeout "${timeout}" qemu-system-x86_64 \
-        -M pc -enable-kvm -cpu host -m "${memory}" -smp 1 -nodefaults -no-user-config \
+        -M pc -enable-kvm -cpu "${qemu_cpu}" -m "${memory}" -smp 1 -nodefaults -no-user-config \
         -display none -no-reboot \
         -kernel "${kernel}" -initrd "${initrd}" -append "${cmdline}" \
         -serial "file:${case_dir}/serial.log" \
@@ -577,6 +579,44 @@ expect_started
 passed=$(grep -a -c '^FEATURE [a-z0-9_]* PASS' "${case_dir}/hvc.log" || true)
 [[ ${passed} == 32 ]] || fail "expected 32 passing feature checks, got ${passed}"
 expect_absent hvc.log ' FAIL '
+expect_report '"code":0,"signal":null,"reason":"exited"'
+# The init keeps time from the KVM PTP clock where the host offers one
+# (on TSC), else from the next hop; either way the boot goes on.
+clock_line=$(grep -a -o -E 'ghostrack-init: (clock synchronized \(ptp\)|no KVM PTP clock; keeping time from the next hop)' "${case_dir}/serial.log" | head -n 1 || true)
+if [[ -n ${clock_line} ]]; then
+    echo "boot.sh: clock: ${clock_line#ghostrack-init: }"
+else
+    fail "neither the PTP clock's synchronization nor its absence was logged"
+fi
+show_logs "${before}"
+
+# 1a. Without kvmclock the kernel registers no KVM PTP clock, so the init
+# asks the next hop over NTP. The process plays both next hops in the
+# init's network namespace: gh.gw4 becomes an address of lo with an SNTP
+# responder on it, then 169.254.169.42 becomes the machine's own, as on
+# a router, so the init's next request goes to gh.gw4. Nothing answers on
+# 169.254.169.42 itself: an answer proves the request went to gh.gw4.
+before=${failures}
+config=$(cat << 'JSON'
+{"version":1,"argv":["/bin/sh","-c","ip addr add 10.115.0.1/32 dev lo && /usr/local/bin/ntp-responder 10.115.0.1 1 & sleep 1; ip addr add 169.254.169.42/32 dev lo; wait $!; echo responder=$?; sleep 1"]}
+JSON
+)
+qemu_cpu=host,-kvmclock
+case_timeout=75
+boot ntp "${config}"
+case_timeout=30
+qemu_cpu=host
+expect_started
+tr -d '\r' < "${case_dir}/hvc.log" > "${case_dir}/console.txt"
+expect_line console.txt 'NTP answered'
+expect_line console.txt 'responder=0'
+tr -d '\r' < "${case_dir}/serial.log" > "${case_dir}/serial.txt"
+no_ptp=$(grep -a -n -F -x 'ghostrack-init: no KVM PTP clock; keeping time from the next hop' "${case_dir}/serial.txt" | head -n 1 | cut -d: -f1)
+synchronized=$(grep -a -n -F -x 'ghostrack-init: clock synchronized (ntp)' "${case_dir}/serial.txt" | head -n 1 | cut -d: -f1)
+if [[ -z ${no_ptp} || -z ${synchronized} ]] || ((no_ptp > synchronized)); then
+    fail "expected the missing PTP clock's line, then clock synchronized (ntp)"
+fi
+expect_absent serial.log 'clock synchronized (ptp)'
 expect_report '"code":0,"signal":null,"reason":"exited"'
 show_logs "${before}"
 

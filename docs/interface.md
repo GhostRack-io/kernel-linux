@@ -408,6 +408,48 @@ These are the run mode's steps; the unpack mode's follow.
 
    With version 3's `init_system`, step 8 starts the image's init system
    instead, as The init system (below) describes.
+
+   8a. Once the process has started, a thread of the init keeps the
+   machine's clock (`CLOCK_REALTIME`) on the host's, for every interface
+   version (since release 6.18.68-gh18; the unpack mode does not):
+   - With the KVM PTP clock (the `/sys/class/ptp/ptp*` whose
+     `clock_name` is `KVM virtual PTP`, which a host whose clocksource is
+     TSC offers), it measures the offset every 16 s:
+     `PTP_SYS_OFFSET_PRECISE`, or where the guest refuses it, the
+     shortest of five `PTP_SYS_OFFSET` samples. No network is used.
+   - Without it (logged once: `ghostrack-init: no KVM PTP clock; keeping
+     time from the next hop`), or after three PTP rounds that failed in a
+     row, it asks the next hop over SNTP: `169.254.169.42` UDP 123, or
+     `gh.gw4` while `169.254.169.42` is one of the machine's own
+     addresses (decided at each request, as a router adds it later). The
+     first request goes out after a random 0 to 5 s, then every 16 s
+     until the clock is synchronized and every 64 s after, each ±10 %;
+     unanswered rounds double the interval up to 1024 s. An answer is
+     used only when it carries the request's random transmit timestamp,
+     is a server's answer with a transmit time, leap below 3, stratum 1
+     to 15, a round trip under 100 ms and a root distance under 1.5 s.
+     PTP is tried again every 16 s and taken back when it works.
+   - An offset of 0.5 s or more is stepped; a smaller one goes to the
+     kernel's PLL (`adjtimex`), which marks the clock synchronized
+     (`STA_UNSYNC` cleared, `maxerror` from the offset and the
+     measurement's uncertainty).
+   - Lines: `ghostrack-init: clock synchronized (ptp)` or `(ntp)` when
+     the clock is first synchronized and when the source changes;
+     `ghostrack-init: stepped the clock by <ms> ms` for the first step,
+     then at most one an hour, `ghostrack-init: stepped the clock <n>
+     times in the last hour, last by <ms> ms`; `ghostrack-init: no time
+     from the next hop` after three unanswered rounds in a row, and
+     `ghostrack-init: time from the next hop again`; `ghostrack-init:
+     the next hop's clock is not synchronized`; and each failure once
+     until it changes. A failure never ends the machine.
+
+   The init shares the machine's network namespace with the process, so
+   a firewall of the image's that drops UDP 123 to `169.254.169.42` (or
+   to `gh.gw4` on a router) leaves it without the next hop's time. A time
+   daemon the image runs (`systemd-timesyncd`, `chronyd`, `ntpd`)
+   competes with the init over the same clock; images should leave it
+   off. A container made before this release from a stock systemd image
+   keeps whatever time daemon its disk has.
 9. Reaps its own children. When the main process ends (the kernel then
    ends every other process of its namespace), or on a stop command
    (below): SIGTERM to every other process, 2 s, SIGKILL to all; then the
@@ -837,6 +879,10 @@ advisory, and the agent:
 - trusts the unpack mode's result no further than the run mode's: in the
   unpack mode nothing of the image runs, but the disk it leaves is the
   renter's image, unpacked, and is used only as the renter's root disk;
+- trusts the time the guest keeps no more than the guest: the init sets
+  it from the host's KVM PTP clock or from the next hop's SNTP answers
+  (`169.254.169.42`, or `gh.gw4` on a router), and anything root in the
+  guest may set it otherwise;
 - takes a state disk (version 6) as the guest's once it has been
   attached: anything in the guest may have written it, so the host makes
   its file system before the first boot and never mounts or parses it

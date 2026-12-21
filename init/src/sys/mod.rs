@@ -10,6 +10,7 @@ pub mod fs;
 pub mod mount;
 pub mod net;
 pub mod process;
+pub mod time;
 pub mod vsock;
 
 use std::ffi::CString;
@@ -24,6 +25,26 @@ pub fn errno() -> io::Error {
 
 fn check(rc: libc::c_int) -> io::Result<libc::c_int> {
     if rc < 0 { Err(errno()) } else { Ok(rc) }
+}
+
+// The request constants are `c_ulong` for the interface ioctls and
+// `libc::Ioctl` for the PTP ones; glibc's ioctl takes `c_ulong`, musl's an
+// int (`libc::Ioctl` either way). The values fit both.
+#[allow(
+    clippy::useless_conversion,
+    clippy::unnecessary_fallible_conversions,
+    reason = "a no-op on glibc, a narrowing on musl"
+)]
+fn ioctl<T, R>(fd: &OwnedFd, request: R, argument: &mut T) -> io::Result<()>
+where
+    libc::Ioctl: TryFrom<R>,
+{
+    let request =
+        libc::Ioctl::try_from(request).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: `argument` is a live, writable value of the repr(C) type the
+    // request expects (each caller pairs the request with its struct).
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), request, std::ptr::from_mut(argument)) };
+    if rc < 0 { Err(errno()) } else { Ok(()) }
 }
 
 /// A C string, or `InvalidInput` when the text holds a NUL byte.

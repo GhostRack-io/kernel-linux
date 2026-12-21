@@ -1,10 +1,10 @@
 //! Interface and route setup by ioctl, as `ifconfig` and `route` do, so
 //! the image needs no `ip` command and the init no netlink code.
 
-use super::{check, cstring, errno};
+use super::{check, cstring, ioctl};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 
 const IFNAMSIZ: usize = 16;
 
@@ -79,22 +79,6 @@ fn socket(family: libc::c_int) -> io::Result<OwnedFd> {
     let fd = check(unsafe { libc::socket(family, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) })?;
     // SAFETY: `fd` was just returned to us and is owned by nobody else.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-// The request constants are `c_ulong`; glibc's ioctl takes that, musl's
-// an int (`libc::Ioctl` either way). The values fit both.
-#[allow(
-    clippy::useless_conversion,
-    clippy::unnecessary_fallible_conversions,
-    reason = "a no-op on glibc, a narrowing on musl"
-)]
-fn ioctl<T>(fd: &OwnedFd, request: libc::c_ulong, argument: &mut T) -> io::Result<()> {
-    let request =
-        libc::Ioctl::try_from(request).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // SAFETY: `argument` is a live, writable value of the repr(C) type the
-    // request expects (each caller pairs the request with its struct).
-    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), request, std::ptr::from_mut(argument)) };
-    if rc < 0 { Err(errno()) } else { Ok(()) }
 }
 
 /// Sets `IFF_UP` on the interface.

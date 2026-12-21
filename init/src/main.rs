@@ -8,12 +8,14 @@
 //! As PID 1 it must never exit or panic (either panics the kernel): every
 //! failure ends in an error report and a power-off.
 
+mod clock;
 mod cmdline;
 mod config;
 mod console;
 mod disks;
 mod etc;
 mod grow;
+mod ntp;
 mod protocol;
 mod seed;
 mod setup;

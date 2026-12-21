@@ -2,6 +2,7 @@
 //! process, or in the unpack mode to the unpacked layers ([`unpack`]).
 //! Every failure ends in [`console::fail`].
 
+use crate::clock;
 use crate::cmdline::{self, KernelArgs};
 use crate::config::{self, Boot, Config};
 use crate::console::{self, fail, log};
@@ -81,6 +82,8 @@ pub fn run() -> ! {
     let listener = supervise::bind_control(args.vsock);
     let pid = start(&config, &args, identity).unwrap_or_else(|error| fail(&error));
     console::report(&Report::started(pid, sys::monotonic_ms()));
+    // After the process: the init forks it while it has one thread.
+    clock::start(args.gw4);
     supervise::run(
         pid,
         listener,

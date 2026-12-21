@@ -177,8 +177,13 @@ extra_fw_cfg=()
 
 # More QEMU arguments for the next boots (state disks, a second NIC).
 qemu_extra=()
-# The guest's CPU model (the NTP case takes kvmclock away).
-qemu_cpu=host
+# The guest's CPU model: the host's with its unmigratable features, as the
+# agents' libvirt domains ask (host-passthrough, migratable='off'). On a
+# host with an invariant TSC the guest then has invtsc and keeps time on
+# the tsc clocksource, as a production guest does (the NTP case takes
+# kvmclock away).
+default_cpu=host,migratable=off
+qemu_cpu=${default_cpu}
 
 fail() {
     echo "  FAIL: $*"
@@ -574,17 +579,27 @@ show_logs "${before}"
 
 # 1. The kernel feature checks pass and the process exits 0.
 before=${failures}
-boot features '{"version":1,"argv":["/bin/sh","/usr/local/bin/features.sh"]}'
+# The process names the guest's clocksource first.
+config=$(cat << 'JSON'
+{"version":1,"argv":["/bin/sh","-c","echo clocksource=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource); exec /bin/sh /usr/local/bin/features.sh"]}
+JSON
+)
+boot features "${config}"
 expect_started
 passed=$(grep -a -c '^FEATURE [a-z0-9_]* PASS' "${case_dir}/hvc.log" || true)
 [[ ${passed} == 32 ]] || fail "expected 32 passing feature checks, got ${passed}"
 expect_absent hvc.log ' FAIL '
 expect_report '"code":0,"signal":null,"reason":"exited"'
 # The init keeps time from the KVM PTP clock where the host offers one
-# (on TSC), else from the next hop; either way the boot goes on.
+# (on TSC), else from the next hop; either way the boot goes on. On the
+# tsc clocksource (a host with an invariant TSC, as in production) the
+# kernel refuses PTP_SYS_OFFSET_PRECISE, so a synchronization there came
+# from PTP_SYS_OFFSET's samples; case 1b takes that path on any runner.
 clock_line=$(grep -a -o -E 'ghostrack-init: (clock synchronized \(ptp\)|no KVM PTP clock; keeping time from the next hop)' "${case_dir}/serial.log" | head -n 1 || true)
+clocksource=$(tr -d '\r' < "${case_dir}/hvc.log" | sed -n 's/^clocksource=//p' | head -n 1)
+[[ -n ${clocksource} ]] || fail "the process did not name the clocksource"
 if [[ -n ${clock_line} ]]; then
-    echo "boot.sh: clock: ${clock_line#ghostrack-init: }"
+    echo "boot.sh: clock: ${clock_line#ghostrack-init: }, clocksource ${clocksource}"
 else
     fail "neither the PTP clock's synchronization nor its absence was logged"
 fi
@@ -601,11 +616,11 @@ config=$(cat << 'JSON'
 {"version":1,"argv":["/bin/sh","-c","ip addr add 10.115.0.1/32 dev lo && /usr/local/bin/ntp-responder 10.115.0.1 1 & sleep 1; ip addr add 169.254.169.42/32 dev lo; wait $!; echo responder=$?; sleep 1"]}
 JSON
 )
-qemu_cpu=host,-kvmclock
+qemu_cpu=${default_cpu},-kvmclock
 case_timeout=75
 boot ntp "${config}"
 case_timeout=30
-qemu_cpu=host
+qemu_cpu=${default_cpu}
 expect_started
 tr -d '\r' < "${case_dir}/hvc.log" > "${case_dir}/console.txt"
 expect_line console.txt 'NTP answered'
@@ -617,6 +632,31 @@ if [[ -z ${no_ptp} || -z ${synchronized} ]] || ((no_ptp > synchronized)); then
     fail "expected the missing PTP clock's line, then clock synchronized (ntp)"
 fi
 expect_absent serial.log 'clock synchronized (ptp)'
+expect_report '"code":0,"signal":null,"reason":"exited"'
+show_logs "${before}"
+
+# 1b. On the tsc clocksource, where a production guest keeps time, the
+# kernel refuses PTP_SYS_OFFSET_PRECISE (the KVM PTP clock's
+# cross-timestamp is kvm-clock's), so the init keeps time from
+# PTP_SYS_OFFSET's samples. The command line makes tsc the clocksource
+# from boot on any runner, invtsc or not. Where case 1 synchronized from
+# the PTP clock, this one must too, with no error for the refusal.
+before=${failures}
+config=$(cat << 'JSON'
+{"version":1,"argv":["/bin/sh","-c","echo clocksource=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource); sleep 2"]}
+JSON
+)
+boot ptp-tsc "${config}" "${default_cmdline} clocksource=tsc tsc=reliable"
+expect_started
+tr -d '\r' < "${case_dir}/hvc.log" > "${case_dir}/console.txt"
+expect_line console.txt 'clocksource=tsc'
+tr -d '\r' < "${case_dir}/serial.log" > "${case_dir}/serial.txt"
+if [[ ${clock_line} == *'(ptp)' ]]; then
+    expect_line serial.txt 'ghostrack-init: clock synchronized (ptp)'
+else
+    expect_line serial.txt 'ghostrack-init: no KVM PTP clock; keeping time from the next hop'
+fi
+expect_absent serial.log 'measuring the KVM PTP clock'
 expect_report '"code":0,"signal":null,"reason":"exited"'
 show_logs "${before}"
 

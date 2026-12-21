@@ -106,14 +106,18 @@ The files must be identical; then so are the release's files, which
 ## Boot tests
 
 `tests/boot.sh [RELEASE_DIR]` boots the release under
-`qemu-system-x86_64` with KVM and checks the init's behaviour: the kernel
+`qemu-system-x86_64` with KVM, the guest's CPU the host's with its
+unmigratable features as the agents ask for it (`-cpu
+host,migratable=off`), and checks the init's behaviour: the kernel
 feature checks (namespaces, cgroup v2, seccomp, overlayfs, FUSE,
 WireGuard, nftables and iptables-nft, IPv6, …) on a root disk made by the
 unpack mode from the feature image's OCI layers (and the unpack mode
 itself: file capabilities and setuid bits kept, whiteouts and opaque
 directories, a wrong digest, a non-empty disk, a 512 MiB layer in a
 192 MiB guest), the clock kept from the KVM PTP clock where the runner
-offers one, and without kvmclock from an SNTP answer at `gh.gw4` once
+offers one (and from `PTP_SYS_OFFSET`'s samples on the tsc clocksource,
+which refuses `PTP_SYS_OFFSET_PRECISE`; case 1 prints the clocksource it
+ran on), and without kvmclock from an SNTP answer at `gh.gw4` once
 `169.254.169.42` is the guest's own, exit codes and signals,
 the user, working directory and environment, the hosts, resolv.conf and
 host name (and that the disk's own files are untouched), refused configs

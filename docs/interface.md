@@ -411,7 +411,7 @@ These are the run mode's steps; the unpack mode's follow.
 
    8a. Once the process has started, a thread of the init keeps the
    machine's clock (`CLOCK_REALTIME`) on the host's, for every interface
-   version (since release 6.18.68-gh18; the unpack mode does not):
+   version (since release 6.18.70-gh18; the unpack mode does not):
    - With the KVM PTP clock (the `/sys/class/ptp/ptp*` whose
      `clock_name` is `KVM virtual PTP`, which a host whose clocksource is
      TSC offers), it measures the offset every 16 s:

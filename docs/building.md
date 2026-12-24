@@ -18,7 +18,7 @@ The release name, `RELEASE`, is the kernel version, `-gh` and our build
 number (`6.18.57-gh8`); a release's tag is `v<RELEASE>`.
 
 The kernel's release string (`uname -r`) is `kernel/VERSION` followed by
-`-ghostrack-container` (`CONFIG_LOCALVERSION`), `6.18.70-ghostrack-container`;
+`-ghostrack-container` (`CONFIG_LOCALVERSION`), `6.18.71-ghostrack-container`;
 before release 6.18.57-gh8 it ended in `-gigahost-container`, and the
 build user and host in `/proc/version` were `gigahost`.
 

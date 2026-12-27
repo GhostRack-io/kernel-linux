@@ -1,9 +1,10 @@
 //! The machine's configuration, read from `fw_cfg` (interface versions 1
-//! to 7): the process to run (from version 3, possibly the image's own
+//! to 8): the process to run (from version 3, possibly the image's own
 //! init system; from version 5 with the image's volume paths; from version
 //! 6 with state disks; from version 7 with an instance identity), or the
 //! image layers to unpack onto the root disk (version 2's unpack mode,
-//! from version 4 possibly a redeploy keeping some paths).
+//! from version 4 possibly a redeploy keeping some paths and from
+//! version 8 with a cumulative write budget).
 //!
 //! The config may carry secrets (environment values, keys), so no error
 //! message here quotes a value: they name the field at most.
@@ -65,7 +66,7 @@ const DEFAULT_STOP_SIGNAL: i32 = 15;
 pub const MAX_SIGNAL: i32 = 64;
 
 /// The config versions this init accepts.
-pub const VERSIONS: &[u64] = &[1, 2, 3, 4, 5, 6, 7];
+pub const VERSIONS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
 /// The first config version with `init_system`.
 const INIT_SYSTEM_VERSION: u64 = 3;
@@ -84,10 +85,15 @@ const IDENTITY_VERSION: u64 = 7;
 const IDENTITY_FIELD: &str = "instance_identity";
 const HEX_32_DIGITS: usize = 2 * 32;
 
+/// The first unpack config version with a cumulative write budget.
+const WRITE_BUDGET_VERSION: u64 = 8;
+const WRITE_BUDGET_FIELD: &str = "maximum_written_bytes";
+const MAXIMUM_WRITTEN_BYTES: u64 = 16 << 30;
+
 /// Upper bound before parsing the mode and identity. The compact JSON
 /// member adds four quotation marks, a colon and a separating comma.
 pub fn max_bytes(boot_version: u32) -> usize {
-    if u64::from(boot_version) == IDENTITY_VERSION {
+    if u64::from(boot_version) >= IDENTITY_VERSION {
         MAX_BYTES + IDENTITY_FIELD.len() + HEX_32_DIGITS + 6
     } else {
         MAX_BYTES
@@ -160,6 +166,8 @@ pub struct Unpack {
     /// onto a disk that need not be empty. Each path without its leading
     /// `/` (`data/db` for `/data/db`).
     pub keep: Option<Vec<Vec<u8>>>,
+    /// Version 8 caps regular-file bytes written across all layers.
+    pub maximum_written_bytes: Option<u64>,
 }
 
 /// One layer of the layers disk.
@@ -484,10 +492,14 @@ fn run_config(value: &mut Value, version: u64) -> Result<Config, String> {
 }
 
 /// The unpack mode's config: `version`, `mode`, `layers` and from
-/// version 4 `keep`, nothing else.
+/// version 4 `keep`, and version 8's cumulative write budget.
 fn unpack_config(object: &serde_json::Map<String, Value>, version: u64) -> Result<Unpack, String> {
     for key in object.keys() {
-        if key == "mode" || key == "layers" || (key == "keep" && version >= KEEP_VERSION) {
+        if key == "mode"
+            || key == "layers"
+            || (key == "keep" && version >= KEEP_VERSION)
+            || (key == WRITE_BUDGET_FIELD && version >= WRITE_BUDGET_VERSION)
+        {
             continue;
         }
         if !known_field(key, version) {
@@ -526,9 +538,23 @@ fn unpack_config(object: &serde_json::Map<String, Value>, version: u64) -> Resul
         .get("keep")
         .map(|keep| paths(keep, "keep", MAX_KEEP))
         .transpose()?;
+    let maximum_written_bytes = if version >= WRITE_BUDGET_VERSION {
+        let budget = object
+            .get(WRITE_BUDGET_FIELD)
+            .ok_or_else(|| format!("config field `{WRITE_BUDGET_FIELD}` is missing"))?;
+        if budget.as_u64() != Some(MAXIMUM_WRITTEN_BYTES) {
+            return Err(format!(
+                "config field `{WRITE_BUDGET_FIELD}` must be {MAXIMUM_WRITTEN_BYTES}"
+            ));
+        }
+        Some(MAXIMUM_WRITTEN_BYTES)
+    } else {
+        None
+    };
     Ok(Unpack {
         layers: checked,
         keep,
+        maximum_written_bytes,
     })
 }
 
@@ -2159,8 +2185,48 @@ mod tests {
     }
 
     #[test]
+    fn version_eight_unpack_requires_the_fixed_write_budget() {
+        let mut unpack = serde_json::json!({"version": 8, "mode": "unpack", "layers": [{
+            "media_type": TAR, "digest": DIGEST, "size": 1
+        }], "keep": []});
+        let parse_unpack =
+            |value: &Value, version| parse(&serde_json::to_vec(value).unwrap(), version);
+        assert!(parse_unpack(&unpack, 8).unwrap_err().contains("is missing"));
+        for budget in [
+            Value::Null,
+            "17179869184".into(),
+            (-1).into(),
+            (MAXIMUM_WRITTEN_BYTES - 1).into(),
+            (MAXIMUM_WRITTEN_BYTES + 1).into(),
+        ] {
+            unpack[WRITE_BUDGET_FIELD] = budget;
+            assert!(
+                parse_unpack(&unpack, 8)
+                    .unwrap_err()
+                    .contains("must be 17179869184")
+            );
+        }
+        unpack[WRITE_BUDGET_FIELD] = MAXIMUM_WRITTEN_BYTES.into();
+        let Boot::Unpack(config) = parse_unpack(&unpack, 8).unwrap() else {
+            panic!("expected unpack mode");
+        };
+        assert_eq!(config.maximum_written_bytes, Some(MAXIMUM_WRITTEN_BYTES));
+        unpack["version"] = 7.into();
+        assert!(
+            parse_unpack(&unpack, 7)
+                .unwrap_err()
+                .contains("unknown field")
+        );
+        unpack.as_object_mut().unwrap().remove(WRITE_BUDGET_FIELD);
+        let Boot::Unpack(config) = parse_unpack(&unpack, 7).unwrap() else {
+            panic!("expected unpack mode");
+        };
+        assert_eq!(config.maximum_written_bytes, None);
+    }
+
+    #[test]
     fn base_limit_without_identity_and_in_unpack_mode() {
-        for version in 1..=7 {
+        for version in 1..=8 {
             let mut run = serde_json::json!({"version": version, "argv": ["a"]});
             if version > 1 {
                 run["mode"] = "run".into();

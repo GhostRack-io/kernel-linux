@@ -48,6 +48,8 @@ pub enum Failure {
     Stream(io::Error),
     /// The decompressed stream is longer than the root disk could hold.
     TooLarge,
+    /// Regular-file writes would exceed the unpack's cumulative budget.
+    WriteBudgetExceeded,
     /// The archive is malformed.
     Archive(&'static str),
     /// The archive holds something the unpack does not make.
@@ -106,6 +108,7 @@ impl Failure {
                 None => format!("reading the {format} stream failed: {error}"),
             },
             Failure::TooLarge => "it expands to more than the root disk can hold".into(),
+            Failure::WriteBudgetExceeded => "unpacking exceeds the cumulative write budget".into(),
             Failure::Archive(problem) => format!("the archive is invalid: {problem}"),
             Failure::Unsupported(what) => {
                 format!("the archive holds {what}, which is not unpacked")
@@ -485,7 +488,8 @@ fn unpack(config: &Unpack) -> Result<(), String> {
             clear_root(root.as_fd(), &keep)?;
             Tree::with_keep(root.into(), keep)
         }
-    };
+    }
+    .with_write_budget(config.maximum_written_bytes);
     let limit = expansion_limit();
     let mut offset: u64 = 0;
     for (index, layer) in config.layers.iter().enumerate() {

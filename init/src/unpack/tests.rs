@@ -851,6 +851,37 @@ fn read(path: &Path) -> String {
 }
 
 #[test]
+fn redeploy_write_budget_counts_overwrites_and_skips_kept_paths() {
+    let scratch = Scratch::new();
+    let root = scratch.root();
+    write_files(&root, &[("kept", "old")]);
+    let mut tree = redeploy_tree(&scratch, &["kept"]).with_write_budget(Some(5));
+    let mut first = TarWriter::default();
+    first.file("kept", b"this exceeds the budget but is skipped", 0o644);
+    first.file("changed", b"12", 0o644);
+    let mut second = TarWriter::default();
+    second.file("changed", b"345", 0o644);
+    second.file("empty", b"", 0o644);
+    unpack_onto(
+        &scratch,
+        &mut tree,
+        &[plain(first.end()), plain(second.end())],
+    )
+    .unwrap();
+    assert_eq!(read(&root.join("kept")), "old");
+    assert_eq!(read(&root.join("changed")), "345");
+    assert_eq!(read(&root.join("empty")), "");
+
+    let mut later = TarWriter::default();
+    later.file("too-much", b"6", 0o644);
+    assert_eq!(
+        unpack_onto(&scratch, &mut tree, &[plain(later.end())]).unwrap_err(),
+        "layer 0: unpacking exceeds the cumulative write budget"
+    );
+    assert_eq!(fs::metadata(root.join("too-much")).unwrap().len(), 0);
+}
+
+#[test]
 fn a_redeploy_clears_all_but_the_kept_paths() {
     let scratch = Scratch::new();
     fs::write(scratch.dir.join("outside"), b"host").unwrap();

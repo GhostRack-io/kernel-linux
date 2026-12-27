@@ -1,4 +1,4 @@
-# The host ↔ init interface, versions 1 to 7
+# The host ↔ init interface, versions 1 to 8
 
 This is the contract between the host that boots a container machine (the
 agent) and `ghostrack-init`, the init in this repository's initramfs. It is
@@ -6,7 +6,7 @@ written for agent authors: everything the agent writes and everything it
 reads back is here.
 
 A release's `build-info.json` lists the interface versions its init accepts
-(`"interface_versions": [1, 2, 3, 4, 5, 6, 7]`). Any change to the kernel command line, the
+(`"interface_versions": [1, 2, 3, 4, 5, 6, 7, 8]`). Any change to the kernel command line, the
 config or the vsock lines below is a new interface version.
 
 Release 6.18.57-gh8 renamed the init's names, in every interface version:
@@ -53,6 +53,13 @@ version 5's in everything else.
 
 Version 7 adds the optional run field `instance_identity`. When supplied,
 init installs the bootstrap secret before starting the image process.
+
+Version 8 requires `maximum_written_bytes` in the unpack config, with value
+`17179869184` (16 GiB). This caps the total bytes written to regular files
+across all layers. Writes that overwrite an earlier layer count again.
+Entries skipped for a kept path spend none of this budget. Earlier unpack
+interfaces keep their per-layer decompression limit and require no write
+budget. Version 8 run mode is the same as version 7.
 
 In every version, since release 6.18.57-gh6, the run mode's `/run`
 starts as a copy of the image's own `/run` (step 4 below), and the run
@@ -123,7 +130,7 @@ console=ttyS0 quiet gh.v=V gh.hostname=NAME gh.ip4=A.B.C.D/P gh.gw4=A.B.C.D
 
 | Key | Required | Value |
 |---|---|---|
-| `gh.v` | yes | The interface version, `1` to `7`. Any other value is refused. |
+| `gh.v` | yes | The interface version, `1` to `8`. Any other value is refused. |
 | `gh.hostname` | yes | The host name: dot-separated labels of letters, digits and hyphens (no label starting or ending with a hyphen), 64 bytes at most. |
 | `gh.ip4` | yes | `eth0`'s IPv4 address and prefix length, `A.B.C.D/P` (P 0–32). |
 | `gh.gw4` | yes | The IPv4 default gateway. A gateway outside `gh.ip4`'s prefix gets an on-link host route first. |
@@ -152,7 +159,7 @@ but cannot be opened or read is an error, and the old one is not read.
 With neither entry, the boot ends in an error report.
 
 A config is of one of two modes. The **run mode** runs the image's
-process; it is all of version 1 and the default of versions 2 to 7:
+process; it is all of version 1 and the default of versions 2 to 8:
 
 ```json
 { "version": 1,
@@ -167,8 +174,8 @@ process; it is all of version 1 and the default of versions 2 to 7:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `version` | yes | The boot's `gh.v`: `1` to `7`. Any other value is refused. |
-| `mode` | no | Versions 2 to 7: `"run"` (the default). |
+| `version` | yes | The boot's `gh.v`: `1` to `8`. Any other value is refused. |
+| `mode` | no | Versions 2 to 8: `"run"` (the default). |
 | `argv` | yes | The process and its arguments, not empty. `argv[0]` is searched in the process's `PATH` unless it holds a `/`. The image's entrypoint and command, with the renter's overrides, already combined by the agent. |
 | `env` | no | `KEY=value` entries (a key is not empty). Default: none. |
 | `user` | no | Docker's `user[:group]`, by name or number. Default: root (uid 0, gid 0). |
@@ -195,7 +202,7 @@ disk's or bind's `path` may be another's, nor inside or above another's
 than its own as one it does not support (as it did before that version
 existed), and one of an earlier version as not the boot's.
 
-The **unpack mode** (versions 2 to 7) unpacks the image's layers onto the root
+The **unpack mode** (versions 2 to 8) unpacks the image's layers onto the root
 disk and runs nothing:
 
 ```json
@@ -209,13 +216,14 @@ disk and runs nothing:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `version` | yes | `2` to `7`, the boot's `gh.v`. |
+| `version` | yes | `2` to `8`, the boot's `gh.v`. |
 | `mode` | yes | `"unpack"`. |
 | `layers` | yes | The image's layers, lowest first, 1 to 128 of them, as the image's manifest lists them. Each: `media_type`, `digest` and `size`, nothing else. |
 | `layers[].media_type` | yes | `application/vnd.oci.image.layer.v1.tar`, `application/vnd.oci.image.layer.v1.tar+gzip`, `application/vnd.oci.image.layer.v1.tar+zstd` or `application/vnd.docker.image.rootfs.diff.tar.gzip`. Any other (a non-distributable or foreign layer among them) is refused. |
 | `layers[].digest` | yes | The blob's digest: `sha256:` and 64 lowercase hex digits. |
 | `layers[].size` | yes | The blob's length in bytes, at least 1. |
-| `keep` | no | Versions 4 to 7: present (even empty), the unpack is a redeploy (see The redeploy). The paths of the root disk to keep, 0 to 64 of them: each absolute and normalised (no `.`, `..` or empty component, no trailing `/`), at most 4095 bytes, not `/` itself, none given twice. |
+| `maximum_written_bytes` | in version 8 | Exactly `17179869184`, the cumulative write budget for all layers. |
+| `keep` | no | Versions 4 to 8: present (even empty), the unpack is a redeploy (see The redeploy). The paths of the root disk to keep, 0 to 64 of them: each absolute and normalised (no `.`, `..` or empty component, no trailing `/`), at most 4095 bytes, not `/` itself, none given twice. |
 
 A config is of one mode: an unpack config with any run field (`argv`,
 `env`, `user`, `workdir`, `stop_timeout_seconds`, `stop_signal`,
@@ -594,7 +602,7 @@ manage devices (`/sys` is read-only). An image's init that expects
 virtual terminals (gettys on `tty1`…) finds none: images drop them
 (Alpine's `/etc/inittab` lines `tty1::respawn:...`, for example).
 
-## The unpack mode (versions 2 to 7)
+## The unpack mode (versions 2 to 8)
 
 For a new container instance the agent:
 
@@ -612,7 +620,7 @@ For a new container instance the agent:
    for a run boot;
 4. when the domain has ended and the last report is `unpacked`, detaches
    the layers disk and from then on boots the instance in the run mode
-   (version 1, or version 2 to 7 with `"mode": "run"`). Any other end (an
+   (version 1, or version 2 to 8 with `"mode": "run"`). Any other end (an
    `error` report, no report, a timeout of its own) leaves a disk that
    is not to be used: the agent starts again from step 1.
 
@@ -654,6 +662,7 @@ failure, never what the archive holds:
 - `layer N: an extended attribute does not fit` (larger than the file
   system keeps for one file)
 - `layer N: it expands to more than the root disk can hold`
+- `layer N: unpacking exceeds the cumulative write budget` (version 8)
 - `kept path N is a symbolic link`, `kept path N passes through a
   symbolic link` (a redeploy only, N the path's index in `keep`, the disk
   unchanged; see The redeploy)
@@ -804,7 +813,7 @@ serial log for lines starting with `ghostrack-init: report `, or
   - `reason`: `exited` (it ended by itself), `stopped` (it ended after a
     stop command, whatever its status), `error` (the init could not
     start it, or in the unpack mode could not unpack the layers; `code`
-    and `signal` are `null`), in the unpack mode (versions 2 to 7)
+    and `signal` are `null`), in the unpack mode (versions 2 to 8)
     `unpacked` (every layer is on the root disk; `code` 0) or, with
     version 3's `init_system`, `poweroff` or `reboot` (the image's init
     powered off, halted or rebooted; see The init system). An agent

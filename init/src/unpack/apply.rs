@@ -55,6 +55,8 @@ pub struct Tree {
     /// [`MAX_PATHS`] the number of paths.
     seen: HashSet<[u8; 16]>,
     max_paths: usize,
+    /// Regular-file bytes left to write, across every layer.
+    remaining_written_bytes: Option<u64>,
     /// Directories whose times are set at the layer's end, once their
     /// contents are in.
     deferred: Vec<(Vec<u8>, (i64, u32))>,
@@ -284,6 +286,7 @@ impl Tree {
             root,
             seen: HashSet::new(),
             max_paths: MAX_PATHS,
+            remaining_written_bytes: None,
             deferred: Vec::new(),
             deferred_bytes: 0,
             dropped_xattrs: 0,
@@ -298,6 +301,12 @@ impl Tree {
             keep: (!keep.is_empty()).then_some(keep),
             ..Tree::new(root)
         }
+    }
+
+    /// Sets the cumulative regular-file write budget for this unpack.
+    pub fn with_write_budget(mut self, budget: Option<u64>) -> Self {
+        self.remaining_written_bytes = budget;
+        self
     }
 
     /// Refuses, as [`Failure::Kept`], a change at the cleaned `path` that
@@ -523,7 +532,7 @@ impl Tree {
                     0o600,
                 )
                 .map_err(step("creating a file"))?;
-                copy(data, &file)?;
+                copy(data, &file, &mut self.remaining_written_bytes)?;
                 fs::chown_at(file.as_fd(), c"", owner(entry.uid)?, owner(entry.gid)?)
                     .map_err(step("setting an owner"))?;
                 fs::chmod_fd(file.as_fd(), entry.mode).map_err(step("setting a mode"))?;
@@ -789,13 +798,22 @@ fn owner(id: u64) -> Result<u32, Failure> {
 }
 
 /// Copies an entry's data into the new file, in bounded pieces.
-fn copy<R: Read>(data: &mut Data<'_, R>, file: &OwnedFd) -> Result<(), Failure> {
+fn copy<R: Read>(
+    data: &mut Data<'_, R>,
+    file: &OwnedFd,
+    remaining: &mut Option<u64>,
+) -> Result<(), Failure> {
     let mut file = std::fs::File::from(file.try_clone().map_err(step("writing a file"))?);
     let mut buffer = vec![0u8; 1 << 16];
     loop {
         let count = data.read(&mut buffer)?;
         if count == 0 {
             return Ok(());
+        }
+        if let Some(remaining) = remaining {
+            *remaining = remaining
+                .checked_sub(count as u64)
+                .ok_or(Failure::WriteBudgetExceeded)?;
         }
         std::io::Write::write_all(&mut file, buffer.get(..count).unwrap_or_default())
             .map_err(step("writing a file"))?;

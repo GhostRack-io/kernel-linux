@@ -89,5 +89,108 @@ r no_uar /usr/local/bin/uar-test
 r tunl0_only_in_the_machine sh -c 'ip link show tunl0 > /dev/null && grep -q -x 1 /proc/sys/net/core/fb_tunnels_only_for_init_net && unshare -n sh -c "! ip link show tunl0 2> /dev/null && ip link show lo > /dev/null"'
 r modules_off sh -c '! test -e /proc/modules'
 r kernel_version sh -c 'uname -r | grep -x "[0-9.]*-ghostrack-container"'
+# What root cannot do (docs/interface.md): reach a device's registers past
+# its driver. /sys is read-only here, but root may mount a sysfs of its
+# own, so the checks use one. The device is the virtio-rng one, which no
+# other check needs.
+sysfs=/tmp/sysfs
+securityfs=/tmp/securityfs
+mkdir -p "${sysfs}" "${securityfs}"
+mount -t sysfs sysfs "${sysfs}"
+mount -t securityfs securityfs "${securityfs}"
+lockdown=${securityfs}/lockdown
+r lockdown_integrity grep -x 'none \[integrity\] confidentiality' "${lockdown}"
+lockdown_stays() {
+    ! echo none > "${lockdown}" && grep -x 'none \[integrity\] confidentiality' "${lockdown}"
+}
+r lockdown_stays lockdown_stays
+rng=$(readlink -f "${sysfs}"/bus/virtio/drivers/virtio_rng/virtio*)
+rng=${rng%/*}
+address=${rng##*/}
+bus=${address#*:}
+proc=/proc/bus/pci/${bus%%:*}/${bus#*:}
+r pci_config_write direct-access-test config "${rng}"
+r pci_memory_mmap direct-access-test mmap "${rng}"
+r pci_io_write direct-access-test io "${rng}"
+r proc_pci_write direct-access-test proc-write "${rng}" "${proc}"
+r proc_pci_mmap direct-access-test proc-mmap "${rng}" "${proc}"
+r proc_pci_ioctl direct-access-test proc-ioctl "${rng}" "${proc}"
+r iopl direct-access-test iopl
+r ioperm direct-access-test ioperm
+r kexec_file_load direct-access-test kexec
+r dev_mem_port_snapshot_absent sh -c '! test -e /dev/mem && ! test -e /dev/port && ! test -e /dev/snapshot'
+r memory_probe_absent sh -c "test -d ${sysfs}/devices/system/memory && ! test -e ${sysfs}/devices/system/memory/probe"
+# Every PCI driver the kernel has, by name: one more may be one that hands
+# a device's registers to root. None is for serial ports.
+pci_drivers() {
+    drivers=$(ls "${sysfs}/bus/pci/drivers")
+    echo "${drivers}"
+    [ "$(echo "${drivers}" | tr '\n' ' ')" = 'pcieport virtio-pci ' ]
+}
+r pci_drivers pci_drivers
+r pnp_no_serial_driver sh -c "test -d ${sysfs}/bus/pnp/drivers && ! test -e ${sysfs}/bus/pnp/drivers/serial"
+# The serial driver's number of ports stays as it is, whatever the file's
+# mode, and no other device becomes a port or changes the console's.
+serial_ports_fixed() {
+    ports=${sysfs}/module/8250/parameters/nr_uarts
+    driver=${sysfs}/bus/platform/drivers/serial8250
+    before=$(cat "${ports}") || return 1
+    if (echo 64 > "${ports}") 2> /dev/null; then return 1; fi
+    chmod 0644 "${ports}"
+    if (echo 64 > "${ports}") 2> /dev/null; then return 1; fi
+    [ "$(cat "${ports}")" = "${before}" ] || return 1
+    [ -d "${driver}" ] || return 1
+    if [ -e "${driver}/bind" ] || [ -e "${driver}/unbind" ]; then return 1; fi
+    console_port=$(serial_ports)
+    # The driver may accept a device that names no port, and then does
+    # nothing with it.
+    offered=0
+    for device in "${sysfs}"/bus/platform/devices/*; do
+        [ -e "${device}/driver_override" ] || continue
+        ! [ -e "${device}/driver" ] || continue
+        offered=$((offered + 1))
+        echo serial8250 > "${device}/driver_override"
+        echo "${device##*/}" > "${sysfs}/bus/platform/drivers_probe" || true
+        echo > "${device}/driver_override"
+    done
+    echo "offered: ${offered}"
+    [ "${offered}" -gt 0 ] && [ "$(serial_ports)" = "${console_port}" ]
+}
+# Every serial port with its device and its address.
+serial_ports() {
+    for port in "${sysfs}"/class/tty/ttyS*; do
+        echo "${port##*/} $(readlink "${port}/device") $(cat "${port}/port" "${port}/iomem_base" "${port}/type" 2>&1)"
+    done
+}
+r serial_ports_fixed serial_ports_fixed
+# Unbound from virtio-pci, the device goes to no other driver, neither by
+# new_id nor by driver_override; then virtio-pci takes it back.
+device_not_taken() {
+    ids="$(cat "${rng}/vendor") $(cat "${rng}/device")"
+    taken=
+    echo "${address}" > "${sysfs}/bus/pci/drivers/virtio-pci/unbind" || return 1
+    for driver in "${sysfs}"/bus/pci/drivers/*; do
+        name=${driver##*/}
+        [ "${name}" != virtio-pci ] || continue
+        for way in new_id driver_override; do
+            if [ "${way}" = new_id ]; then
+                echo "${ids}" > "${driver}/new_id"
+            else
+                echo "${name}" > "${rng}/driver_override"
+            fi
+            echo "${address}" > "${driver}/bind"
+            if [ -e "${rng}/driver" ]; then
+                taken="${taken} ${name}:${way}"
+                echo "${address}" > "${driver}/unbind"
+            fi
+        done 2> /dev/null
+        echo > "${rng}/driver_override"
+    done
+    echo "${address}" > "${sysfs}/bus/pci/drivers/virtio-pci/bind"
+    echo "taken by:${taken:- none}"
+    [ -z "${taken}" ] && [ "$(basename "$(readlink "${rng}/driver")")" = virtio-pci ]
+}
+r device_not_taken device_not_taken
+r ttys0 sh -c 'echo "ttyS0 from the process" > /dev/ttyS0'
 echo "FEATURES failed=${failures}"
 [ "${failures}" = 0 ]

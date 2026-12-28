@@ -44,7 +44,7 @@ trap cleanup EXIT
 # The feature image, tagged by its inputs, exported as an OCI layout: its
 # layer blobs and their media types, as an agent downloads them.
 features=${repo}/tests/features
-tag=$(cat "${features}/Containerfile" "${features}/features.sh" "${features}/seccomp-test.c" "${features}/mptcp-test.c" "${features}/uar-test.c" "${features}/ntp-responder.c" | sha256sum | cut -c1-64)
+tag=$(cat "${features}/Containerfile" "${features}/features.sh" "${features}/seccomp-test.c" "${features}/mptcp-test.c" "${features}/uar-test.c" "${features}/ntp-responder.c" "${features}/direct-access-test.c" | sha256sum | cut -c1-64)
 image=localhost/kernel-linux-features:${tag}
 if ! podman image exists "${image}"; then
     echo "boot.sh: building ${image}"
@@ -587,9 +587,12 @@ JSON
 boot features "${config}"
 expect_started
 passed=$(grep -a -c '^FEATURE [a-z0-9_]* PASS' "${case_dir}/hvc.log" || true)
-[[ ${passed} == 32 ]] || fail "expected 32 passing feature checks, got ${passed}"
+[[ ${passed} == 50 ]] || fail "expected 50 passing feature checks, got ${passed}"
 expect_absent hvc.log ' FAIL '
 expect_report '"code":0,"signal":null,"reason":"exited"'
+# What the process writes to ttyS0 arrives, as the init's report just did.
+tr -d '\r' < "${case_dir}/serial.log" > "${case_dir}/serial.txt"
+expect_line serial.txt 'ttyS0 from the process'
 # The init keeps time from the KVM PTP clock where the host offers one
 # (on TSC), else from the next hop; either way the boot goes on. On the
 # tsc clocksource (a host with an invariant TSC, as in production) the

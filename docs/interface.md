@@ -508,7 +508,8 @@ process starts in the same namespaces, steps 1–4 here, since release
 4. **capabilities**: `CAP_SYS_MODULE` is dropped from the bounding set:
    the kernel loads no modules, and without the capability systemd skips
    loading any (`ConditionCapability=CAP_SYS_MODULE`) instead of failing
-   to. Every other capability of root is kept.
+   to. Every other capability of root is kept, but what some of them
+   allow elsewhere the kernel refuses (What root cannot do, below).
 5. **the start**: root (uid 0, gid 0, root's supplementary groups), `/`
    as the working directory, stdin `/dev/null`, stdout and stderr to hvc0
    (or the serial console without it), every signal at its default
@@ -593,6 +594,42 @@ for a process), cannot load kernel modules (there are none) and does not
 manage devices (`/sys` is read-only). An image's init that expects
 virtual terminals (gettys on `tty1`…) finds none: images drop them
 (Alpine's `/etc/inittab` lines `tty1::respawn:...`, for example).
+
+### What root cannot do
+
+Since release 6.18.71-gh20, in every interface version and mode. Root in a
+container has no need for direct hardware access, so the kernel is built
+locked down in integrity mode (`man 7 kernel_lockdown`):
+`/sys/kernel/security/lockdown`, in a securityfs, reads
+`none [integrity] confidentiality`. Nothing on the command line asks for
+it, and root cannot lower it. Whatever its capabilities, root cannot:
+
+- write a PCI device's config space, map its memory or write its I/O
+  ports, through sysfs or `/proc/bus/pci`: the files open, and their use
+  fails with `EPERM`;
+- use I/O ports: `iopl` and `ioperm` fail with `EPERM`;
+- write model-specific registers, or change a serial port's address or
+  interrupt with `TIOCSSERIAL` (`EPERM`);
+- write another process's memory from a BPF program
+  (`bpf_probe_write_user`). Tracing by perf and reading from BPF work as
+  before;
+- open `/dev/mem`, `/dev/port` or `/dev/snapshot`, or add memory through
+  `/sys/devices/system/memory/probe`: they do not exist;
+- start another kernel (`kexec_load` and `kexec_file_load` fail with
+  `ENOSYS`) or hibernate;
+- change the number of serial ports, or unbind and bind their driver;
+- give a PCI device to a driver other than its own: besides `virtio-pci`
+  the kernel has only the PCI Express port driver.
+
+This closes the direct ways to PCI devices, I/O ports and physical memory,
+no more. Root still controls, through sysfs, the drivers the kernel needs
+for the machine's other devices. And the
+kernel itself enforces the list: it holds only while the kernel is intact,
+so it is no protection against root using a fault in the kernel. Whoever
+runs the machine must not take it for the boundary around its devices.
+
+Lockdown is the only Linux Security Module in the kernel: there is no
+SELinux, AppArmor or Landlock, as before.
 
 ## The unpack mode (versions 2 to 7)
 

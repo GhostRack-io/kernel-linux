@@ -45,7 +45,8 @@ What it does:
    `localhost/kernel-linux-builder:<the Containerfile's sha256>`, unless it
    exists.
 3. In the builder, from a clean copy of the commit (`git archive`):
-   - the kernel: `kernel/base.config`, then `kernel/fragments/*.config` in
+   - the kernel: the patches in `kernel/patches/`, in name order; then
+     `kernel/base.config`, then `kernel/fragments/*.config` in
      name order with `scripts/kconfig/merge_config.sh -m`, then
      `make olddefconfig`. The build fails, printing the difference, when
      the result differs from `kernel/config` by one line, so the
@@ -110,7 +111,8 @@ The files must be identical; then so are the release's files, which
 unmigratable features as the agents ask for it (`-cpu
 host,migratable=off`), and checks the init's behaviour: the kernel
 feature checks (namespaces, cgroup v2, seccomp, overlayfs, FUSE,
-WireGuard, nftables and iptables-nft, IPv6, …) on a root disk made by the
+WireGuard, nftables and iptables-nft, IPv6, …, and that root is refused
+direct hardware access) on a root disk made by the
 unpack mode from the feature image's OCI layers (and the unpack mode
 itself: file capabilities and setuid bits kept, whiteouts and opaque
 directories, a wrong digest, a non-empty disk, a 512 MiB layer in a
@@ -148,17 +150,19 @@ reset, which `-no-reboot` turns into the end of QEMU.
 
 ## Where the kernel source comes from
 
-The kernel is the unmodified upstream Linux kernel, GPL-2.0-only. This
+The kernel is the upstream Linux kernel, GPL-2.0-only, with the patches in
+`kernel/patches/` (since release 6.18.71-gh20). Apart from those, this
 repository holds none of its source: only the version (`kernel/VERSION`),
 the tarball's checksum (`kernel/SHA256`) and the configuration
 (`kernel/config`, merged from `kernel/base.config` and
-`kernel/fragments/`). The tarball is
+`kernel/fragments/`). A patch says what it changes and why, must apply
+exactly, and goes when upstream has the change. The tarball is
 
 ```
 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-<kernel/VERSION>.tar.xz
 ```
 
 which kernel.org also signs (`.tar.sign`). A release's `bzImage` is that
-tarball built with `kernel/config` by `scripts/build.sh`: this repository
+tarball, patched, built with `kernel/config` by `scripts/build.sh`: this repository
 at the release's tag plus the named tarball are its complete corresponding
 source.

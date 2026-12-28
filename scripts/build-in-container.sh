@@ -37,6 +37,14 @@ failed() {
 log "unpacking linux-$version"
 tar -C "$dir" -xf /cache/linux.tar.xz
 cd "$dir/linux-$version"
+# Our patches, in their names' order. One that no longer fits exactly fails
+# the build: it is looked at again with each kernel version.
+for patch in "$src"/kernel/patches/*.patch; do
+    [ -e "$patch" ] || continue
+    log "applying ${patch##*/}"
+    patch -p1 -F0 --no-backup-if-mismatch < "$patch" > "$dir/patch.log" 2>&1 \
+        || failed "$dir/patch.log" "${patch##*/} does not apply"
+done
 cp "$src/kernel/base.config" .config
 # The glob sorts in the C locale: the fragments merge in their names' order.
 scripts/kconfig/merge_config.sh -m .config "$src"/kernel/fragments/*.config \

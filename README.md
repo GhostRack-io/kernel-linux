@@ -17,8 +17,8 @@ under a container runtime.
 
 ## Layout
 
-- `kernel/`: the kernel version, the tarball's checksum, the base
-  configuration, the fragments merged on top of it, and the full result.
+- `kernel/`: the kernel version, the tarball's checksum, our patches, the
+  base configuration, the fragments merged on top of it, and the full result.
 - `init/`: `ghostrack-init`, the static init (Rust).
 - `build/Containerfile`: the pinned builder.
 - `scripts/build.sh`: the release build; `tests/boot.sh`: the boot tests.

@@ -1,0 +1,29 @@
+serial: 8250: keep the number of ports and the driver's devices fixed
+
+serial8250_ports[] has CONFIG_SERIAL_8250_NR_UARTS entries, and the driver
+walks nr_uarts of them. nr_uarts is limited to the array's size only at
+boot, but its module parameter is writable afterwards. Make it read-only at
+run time; it can still be set on the kernel command line.
+
+Leave out the platform driver's bind and unbind files as well. It serves
+the machine's console port, and nothing here moves it.
+
+--- a/drivers/tty/serial/8250/8250_platform.c
++++ b/drivers/tty/serial/8250/8250_platform.c
+@@ -288,6 +288,7 @@
+ 		.name	= "serial8250",
+ 		.acpi_match_table = acpi_platform_serial_table,
+ 		.probe_type = PROBE_FORCE_SYNCHRONOUS,
++		.suppress_bind_attrs = true,
+ 	},
+ };
+ 
+@@ -391,7 +392,7 @@
+ module_param_hw(share_irqs, uint, other, 0644);
+ MODULE_PARM_DESC(share_irqs, "Share IRQs with other non-8250/16x50 devices (unsafe)");
+ 
+-module_param(nr_uarts, uint, 0644);
++module_param(nr_uarts, uint, 0444);
+ MODULE_PARM_DESC(nr_uarts, "Maximum number of UARTs supported. (1-" __MODULE_STRING(CONFIG_SERIAL_8250_NR_UARTS) ")");
+ 
+ module_param(skip_txen_test, uint, 0644);
